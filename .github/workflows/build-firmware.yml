@@ -1,15 +1,10 @@
-name: Build Sonix Firmware
+name: Build Sonix R1 Firmware
 
 on:
   workflow_dispatch:
     inputs:
       r1_stock_url:
-        description: "Optional URL to stock HiBy R1 firmware (.upt or .zip containing .upt). Falls back to R1_ORIGINAL_UPT_URL secret."
-        required: false
-        type: string
-        default: ""
-      r3proii_stock_url:
-        description: "Optional URL to stock HiBy R3 Pro II firmware (.upt or .zip containing .upt). Falls back to R3PROII_ORIGINAL_UPT_URL secret."
+        description: "Optional override URL for stock HiBy R1 firmware (.upt or .zip). Defaults to R1_ORIGINAL_UPT_URL secret."
         required: false
         type: string
         default: ""
@@ -26,168 +21,176 @@ permissions:
   contents: write
 
 jobs:
-  build-firmware:
-    # The Rockbox MIPS cross-toolchain and squashfs firmware packer require Linux
-    # (POSIX symlinks, permissions, unsquashfs/mksquashfs). Trigger this workflow
-    # from Windows via GitHub Actions and download the built .upt artifacts.
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+  build-r1-firmware:
+    runs-on: windows-latest
+    timeout-minutes: 120
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Validate language files
-        run: python3 scripts/check_languages.py
+        run: python scripts/check_languages.py
 
-      - name: Install build and firmware packing dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            git \
-            pkg-config \
-            wget \
-            curl \
-            xz-utils \
-            bzip2 \
-            gzip \
-            patch \
-            texinfo \
-            bison \
-            flex \
-            gawk \
-            automake \
-            autoconf \
-            libtool \
-            libgmp-dev \
-            libmpfr-dev \
-            libmpc-dev \
-            p7zip-full \
-            squashfs-tools \
-            genisoimage \
-            perl \
-            unzip \
-            python3
-
-      - name: Cache MIPS toolchain, static libs, and LVGL
-        uses: actions/cache@v4
-        with:
-          path: |
-            sonix-player/rockbox-toolchain
-            sonix-player/freetype-target
-            sonix-player/audio-target
-            sonix-player/lvgl
-          key: sonix-mips-toolchain-${{ runner.os }}-${{ hashFiles('sonix-player/rockboxdev/**', 'sonix-player/Makefile') }}
-          restore-keys: |
-            sonix-mips-toolchain-${{ runner.os }}-
-
-      - name: Seal optional streaming keys
-        env:
-          STREAMING_KEYS_INI: ${{ secrets.STREAMING_KEYS_INI }}
-          STREAMING_KEYS_KEY: ${{ secrets.STREAMING_KEYS_KEY }}
-        run: |
-          if [ -z "$STREAMING_KEYS_INI" ]; then
-            echo "No STREAMING_KEYS_INI secret configured; skipping streaming key sealing."
-            exit 0
-          fi
-          cd sonix-player
-          printf '%s\n' "$STREAMING_KEYS_INI" > streaming-keys.ini
-          if [ -n "$STREAMING_KEYS_KEY" ]; then
-            printf '%s\n' "$STREAMING_KEYS_KEY" > streaming-keys.key
-          fi
-          python3 tools/seal_streamkeys.py seal
-
-      - name: Build target binaries (sonix_player and sonix_launch)
-        run: |
-          cd sonix-player
-          chmod +x rockboxdev/rockboxdev.sh
-          make target -j"$(nproc)"
-          ls -lh sonix_player sonix_launch sonix_player_debug
-
-      - name: Download stock HiBy firmware (.upt) if configured
+      - name: Build target binaries and pack r1.upt in WSL
+        id: build-r1
         env:
           R1_URL: ${{ inputs.r1_stock_url || secrets.R1_ORIGINAL_UPT_URL }}
-          R3PII_URL: ${{ inputs.r3proii_stock_url || secrets.R3PROII_ORIGINAL_UPT_URL }}
+          STRIP_DEBUG: ${{ inputs.strip_debug_tools }}
         run: |
-          set -euo pipefail
-          fetch_upt() {
-            local url="$1"
-            local dest="$2"
-            if [ -z "$url" ]; then
-              return 0
-            fi
-            echo "Downloading $dest..."
-            local tmp="/tmp/stock_download"
-            rm -rf "$tmp"
-            mkdir -p "$tmp"
-            curl -fL --retry 3 -o "$tmp/archive" "$url"
+          $ErrorActionPreference = 'Stop'
 
-            # Handle either a raw .upt or a .zip archive containing a .upt
-            if unzip -tq "$tmp/archive" >/dev/null 2>&1; then
-              unzip -o "$tmp/archive" -d "$tmp/extracted" >/dev/null
-              local found
-              found="$(find "$tmp/extracted" -type f -iname '*.upt' | head -n 1)"
-              if [ -z "$found" ]; then
-                echo "Error: downloaded zip for $dest did not contain a .upt file." >&2
-                exit 1
-              fi
-              mv "$found" "sonix-packer/$dest"
-            else
-              mv "$tmp/archive" "sonix-packer/$dest"
-            fi
-            rm -rf "$tmp"
-            ls -lh "sonix-packer/$dest"
+          $wsWin = (Resolve-Path $env:GITHUB_WORKSPACE).Path
+          $wsWsl = (& wsl.exe -u root -- wslpath -a ($wsWin -replace '\\', '/')).Trim()
+          if (-not $wsWsl) { throw "Failed to convert workspace path to WSL path." }
+
+          $outDir = Join-Path $wsWin 'out'
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $script = @'
+          #!/usr/bin/env bash
+          set -euo pipefail
+
+          WS_WSL="$1"
+          STRIP_DEBUG="$2"
+          CACHE_DIR="/var/cache/sonix-builder"
+          BUILD_DIR="/tmp/sonix-builder-work"
+
+          cleanup() {
+            rm -rf "$BUILD_DIR"
           }
+          trap cleanup EXIT
 
-          fetch_upt "$R1_URL" "r1_original.upt"
-          fetch_upt "$R3PII_URL" "r3proii_original.upt"
-
-      - name: Pack firmware image(s)
-        id: pack
-        env:
-          STRIP_FLAG: ${{ inputs.strip_debug_tools && '--strip-debug-tools' || '' }}
-        run: |
-          set -euo pipefail
-          cp -f sonix-player/sonix_player sonix-packer/sonix_player
-          cp -f sonix-player/sonix_launch sonix-packer/sonix_launch
-          chmod +x sonix-packer/sonix_firmware_packer.sh
-
-          if [ -f sonix-packer/r1_original.upt ] || [ -f sonix-packer/r3proii_original.upt ]; then
-            cd sonix-packer
-            sudo bash ./sonix_firmware_packer.sh ${STRIP_FLAG}
-            for f in r1.upt r3proii.upt; do
-              if [ -f "$f" ]; then
-                sudo chown "$(id -u):$(id -g)" "$f"
-                ls -lh "$f"
-              fi
-            done
-            echo "packed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No r1_original.upt or r3proii_original.upt provided; skipping .upt packing."
-            echo "You can still use the uploaded sonix_player binary via 'Run dev build from microSD' or pack locally."
-            echo "packed=false" >> "$GITHUB_OUTPUT"
+          echo "==> Ensuring Ubuntu build and firmware-packing packages are installed..."
+          NEED_APT=0
+          for cmd in gcc g++ make patch makeinfo bison flex gawk automake autoconf libtool wget curl xz 7z unsquashfs mksquashfs genisoimage perl unzip python3; do
+            if ! command -v "$cmd" >/dev/null 2>&1; then
+              NEED_APT=1
+              break
+            fi
+          done
+          if [ ! -f /usr/include/gmp.h ] || [ ! -f /usr/include/mpfr.h ] || [ ! -f /usr/include/mpc.h ]; then
+            NEED_APT=1
+          fi
+          if [ "$NEED_APT" -eq 1 ]; then
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends \
+              build-essential git pkg-config wget curl xz-utils bzip2 gzip patch \
+              texinfo bison flex gawk automake autoconf libtool \
+              libgmp-dev libmpfr-dev libmpc-dev \
+              p7zip-full squashfs-tools genisoimage perl unzip python3 ca-certificates
           fi
 
-      - name: Upload target binaries artifact
+          rm -rf "$BUILD_DIR"
+          mkdir -p "$CACHE_DIR" "$BUILD_DIR"
+
+          echo "==> Copying workspace onto native WSL ext4 ($BUILD_DIR)..."
+          cp -a "$WS_WSL/sonix-player" "$BUILD_DIR/sonix-player"
+          cp -a "$WS_WSL/sonix-packer" "$BUILD_DIR/sonix-packer"
+
+          # Normalize CRLF line endings on scripts/Makefiles checked out on Windows
+          find "$BUILD_DIR" -type f \( -name '*.sh' -o -name '*.py' -o -name 'Makefile' \) -exec sed -i 's/\r$//' {} +
+          chmod +x "$BUILD_DIR/sonix-player/rockboxdev/rockboxdev.sh" "$BUILD_DIR/sonix-packer/sonix_firmware_packer.sh"
+
+          # Link persistent static library & LVGL caches into fixed build path
+          for item in freetype-target audio-target lvgl; do
+            if [ -d "$CACHE_DIR/$item" ]; then
+              rm -rf "$BUILD_DIR/sonix-player/$item"
+              ln -s "$CACHE_DIR/$item" "$BUILD_DIR/sonix-player/$item"
+            fi
+          done
+
+          echo "==> Building MIPS target binaries (sonix_player & sonix_launch)..."
+          cd "$BUILD_DIR/sonix-player"
+          export RBDEV_HOST_PREFIX="$CACHE_DIR/rockbox-toolchain"
+          make target ROCKBOX_TOOLCHAIN_DIR="$CACHE_DIR/rockbox-toolchain" -j"$(nproc)"
+
+          # Persist freshly built static libs & LVGL back into cache
+          for item in freetype-target audio-target lvgl; do
+            if [ -d "$BUILD_DIR/sonix-player/$item" ] && [ ! -L "$BUILD_DIR/sonix-player/$item" ]; then
+              rm -rf "$CACHE_DIR/$item"
+              mv "$BUILD_DIR/sonix-player/$item" "$CACHE_DIR/$item"
+            fi
+          done
+
+          cp -f "$BUILD_DIR/sonix-player/sonix_player" "$WS_WSL/out/sonix_player"
+          cp -f "$BUILD_DIR/sonix-player/sonix_launch" "$WS_WSL/out/sonix_launch"
+          cp -f "$BUILD_DIR/sonix-player/sonix_player_debug" "$WS_WSL/out/sonix_player_debug"
+          ls -lh "$WS_WSL/out/sonix_player" "$WS_WSL/out/sonix_launch" "$WS_WSL/out/sonix_player_debug"
+
+          if [ -n "${R1_URL:-}" ]; then
+            URL_HASH="$(printf '%s' "$R1_URL" | sha256sum | cut -c1-16)"
+            CACHED_UPT="$CACHE_DIR/r1_original_${URL_HASH}.upt"
+            if [ ! -f "$CACHED_UPT" ]; then
+              echo "==> Downloading stock HiBy R1 firmware..."
+              TMP_DL="$BUILD_DIR/stock_dl"
+              mkdir -p "$TMP_DL"
+              curl -fL --retry 3 -o "$TMP_DL/archive" "$R1_URL"
+              if unzip -tq "$TMP_DL/archive" >/dev/null 2>&1; then
+                unzip -o "$TMP_DL/archive" -d "$TMP_DL/extracted" >/dev/null
+                FOUND_UPT="$(find "$TMP_DL/extracted" -type f -iname '*.upt' | head -n 1)"
+                if [ -z "$FOUND_UPT" ]; then
+                  echo "Error: downloaded zip did not contain a .upt file." >&2
+                  exit 1
+                fi
+                mv "$FOUND_UPT" "$CACHED_UPT"
+              else
+                mv "$TMP_DL/archive" "$CACHED_UPT"
+              fi
+            else
+              echo "==> Using cached stock HiBy R1 firmware ($CACHED_UPT)"
+            fi
+
+            echo "==> Packing r1.upt..."
+            cp -f "$CACHED_UPT" "$BUILD_DIR/sonix-packer/r1_original.upt"
+            cp -f "$BUILD_DIR/sonix-player/sonix_player" "$BUILD_DIR/sonix-packer/sonix_player"
+            cp -f "$BUILD_DIR/sonix-player/sonix_launch" "$BUILD_DIR/sonix-packer/sonix_launch"
+
+            cd "$BUILD_DIR/sonix-packer"
+            if [ "$STRIP_DEBUG" = "true" ]; then
+              bash ./sonix_firmware_packer.sh --strip-debug-tools
+            else
+              bash ./sonix_firmware_packer.sh
+            fi
+
+            cp -f "$BUILD_DIR/sonix-packer/r1.upt" "$WS_WSL/out/r1.upt"
+            ls -lh "$WS_WSL/out/r1.upt"
+          else
+            echo "Warning: R1_ORIGINAL_UPT_URL is empty; skipped r1.upt packing (binaries are still available in out/)."
+          fi
+          '@
+
+          $scriptPath = Join-Path $env:RUNNER_TEMP 'build_sonix_r1.sh'
+          [System.IO.File]::WriteAllText($scriptPath, ($script -replace "`r`n", "`n"), (New-Object System.Text.UTF8Encoding($false)))
+          $scriptWsl = (& wsl.exe -u root -- wslpath -a ($scriptPath -replace '\\', '/')).Trim()
+
+          $env:WSLENV = if ($env:WSLENV) { "$env:WSLENV:R1_URL/u" } else { "R1_URL/u" }
+          $stripArg = if ("$($env:STRIP_DEBUG)".ToLower() -eq "true") { "true" } else { "false" }
+
+          & wsl.exe -u root -- bash "$scriptWsl" "$wsWsl" "$stripArg"
+          if ($LASTEXITCODE -ne 0) {
+            throw "WSL build failed with exit code $LASTEXITCODE"
+          }
+
+          $packed = Test-Path (Join-Path $outDir 'r1.upt')
+          "packed=$($packed.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Upload HiBy R1 firmware (r1.upt)
+        if: steps.build-r1.outputs.packed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonix-r1-firmware
+          path: out/r1.upt
+
+      - name: Upload target binaries
         uses: actions/upload-artifact@v4
         with:
           name: sonix-player-binaries
           path: |
-            sonix-player/sonix_player
-            sonix-player/sonix_launch
-            sonix-player/sonix_player_debug
-          if-no-files-found: error
-
-      - name: Upload packed firmware artifact(s)
-        if: steps.pack.outputs.packed == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: sonix-firmware-upt
-          path: |
-            sonix-packer/r1.upt
-            sonix-packer/r3proii.upt
-          if-no-files-found: ignore
+            out/sonix_player
+            out/sonix_launch
+            out/sonix_player_debug
 
       - name: Publish GitHub Release on version tags
         if: startsWith(github.ref, 'refs/tags/v')
@@ -195,7 +198,6 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            sonix-player/sonix_player
-            sonix-player/sonix_launch
-            sonix-packer/r1.upt
-            sonix-packer/r3proii.upt
+            out/r1.upt
+            out/sonix_player
+            out/sonix_launch
