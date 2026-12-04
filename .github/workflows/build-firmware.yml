@@ -93,12 +93,23 @@ jobs:
           rm -rf "$BUILD_DIR"
           mkdir -p "$CACHE_DIR" "$BUILD_DIR"
 
-          echo "==> Copying workspace onto native WSL ext4 ($BUILD_DIR)..."
-          cp -a "$WS_WSL/sonix-player" "$BUILD_DIR/sonix-player"
-          cp -a "$WS_WSL/sonix-packer" "$BUILD_DIR/sonix-packer"
+          echo "==> Extracting clean Linux tree (exact LF line endings & POSIX modes) onto WSL ext4 ($BUILD_DIR)..."
+          git -c safe.directory="$WS_WSL" -C "$WS_WSL" archive HEAD sonix-player sonix-packer | tar -x -C "$BUILD_DIR"
 
-          # Normalize CRLF line endings on scripts/Makefiles checked out on Windows
-          find "$BUILD_DIR" -type f \( -name '*.sh' -o -name '*.py' -o -name 'Makefile' \) -exec sed -i 's/\r$//' {} +
+          # Sanity-check critical R1 Wi-Fi/init scripts have LF endings and +x mode
+          for check_file in \
+            "$BUILD_DIR/sonix-packer/assets/R1/usr/bin/wlbt-wifi" \
+            "$BUILD_DIR/sonix-packer/assets/R1/usr/bin/wifi_on.sh" \
+            "$BUILD_DIR/sonix-packer/assets/R1/etc/init.d/S43wifi_bcm_init_config"; do
+            if grep -q $'\r' "$check_file"; then
+              echo "Error: $check_file contains CRLF line endings!" >&2
+              exit 1
+            fi
+            if [ ! -x "$check_file" ]; then
+              echo "Error: $check_file is missing executable bit!" >&2
+              exit 1
+            fi
+          done
           chmod +x "$BUILD_DIR/sonix-player/rockboxdev/rockboxdev.sh" "$BUILD_DIR/sonix-packer/sonix_firmware_packer.sh"
 
           # Link persistent static library & LVGL caches into fixed build path
