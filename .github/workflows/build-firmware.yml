@@ -57,6 +57,13 @@ jobs:
           BUILD_DIR="/tmp/sonix-builder-work"
 
           cleanup() {
+            local rc=$?
+            if [ "$rc" -ne 0 ] && [ -d "$BUILD_DIR/sonix-player/tmp/rbdev-build" ]; then
+              for logf in $(ls -t "$BUILD_DIR/sonix-player/tmp/rbdev-build"/build-*.log 2>/dev/null | head -n 1); do
+                echo "=== Tail of $logf ==="
+                tail -n 60 "$logf" || true
+              done
+            fi
             rm -rf "$BUILD_DIR"
           }
           trap cleanup EXIT
@@ -69,7 +76,7 @@ jobs:
               break
             fi
           done
-          if ! dpkg -s libgmp-dev libmpfr-dev libmpc-dev libtool-bin >/dev/null 2>&1; then
+          if ! dpkg -s libgmp-dev libmpfr-dev libmpc-dev libtool-bin gtk-doc-tools gettext libglib2.0-dev-bin >/dev/null 2>&1; then
             NEED_APT=1
           fi
           if [ "$NEED_APT" -eq 1 ]; then
@@ -79,6 +86,7 @@ jobs:
               build-essential git pkg-config wget curl xz-utils bzip2 gzip patch \
               texinfo bison flex gawk automake autoconf libtool libtool-bin \
               libgmp-dev libmpfr-dev libmpc-dev \
+              gtk-doc-tools gettext libglib2.0-dev-bin \
               p7zip-full squashfs-tools genisoimage perl unzip python3 ca-certificates
           fi
 
