@@ -69,7 +69,7 @@ jobs:
               break
             fi
           done
-          if [ ! -f /usr/include/gmp.h ] || [ ! -f /usr/include/mpfr.h ] || [ ! -f /usr/include/mpc.h ]; then
+          if ! dpkg -s libgmp-dev libmpfr-dev libmpc-dev libtool-bin >/dev/null 2>&1; then
             NEED_APT=1
           fi
           if [ "$NEED_APT" -eq 1 ]; then
@@ -77,7 +77,7 @@ jobs:
             apt-get update
             apt-get install -y --no-install-recommends \
               build-essential git pkg-config wget curl xz-utils bzip2 gzip patch \
-              texinfo bison flex gawk automake autoconf libtool \
+              texinfo bison flex gawk automake autoconf libtool libtool-bin \
               libgmp-dev libmpfr-dev libmpc-dev \
               p7zip-full squashfs-tools genisoimage perl unzip python3 ca-certificates
           fi
