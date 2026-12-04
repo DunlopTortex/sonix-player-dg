@@ -2004,6 +2004,70 @@ long library_track_duration(const char *path) {
 	return seconds;
 }
 
+int library_for_each_track_sync(library_sync_track_cb cb, void *user) {
+	if (!cb) {
+		return 0;
+	}
+
+	int count = 0;
+	pthread_mutex_lock(&db_lock);
+	sqlite3_stmt *stmt = NULL;
+	if (db && sqlite3_prepare_v2(
+				  db, "SELECT path, name, artist, album, duration FROM MEDIA_TABLE ORDER BY id", -1, &stmt, NULL) ==
+				  SQLITE_OK) {
+		while (sqlite3_step(stmt) == SQLITE_ROW) {
+			const char *path = (const char *)sqlite3_column_text(stmt, 0);
+			const char *title = (const char *)sqlite3_column_text(stmt, 1);
+			const char *artist = (const char *)sqlite3_column_text(stmt, 2);
+			const char *album = (const char *)sqlite3_column_text(stmt, 3);
+			long duration = sqlite3_column_type(stmt, 4) != SQLITE_NULL ? (long)sqlite3_column_int64(stmt, 4) : 0;
+			if (!path || !path[0]) {
+				continue;
+			}
+			if (!cb(path, title ? title : "", artist ? artist : "", album ? album : "", duration > 0 ? duration : 0,
+					user)) {
+				break;
+			}
+			count++;
+		}
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&db_lock);
+	return count;
+}
+
+bool library_find_track_by_artist_title(const char *artist, const char *title, char *path_out, size_t path_size) {
+	if (!title || !title[0] || !path_out || path_size == 0) {
+		return false;
+	}
+	path_out[0] = '\0';
+
+	bool found = false;
+	pthread_mutex_lock(&db_lock);
+	sqlite3_stmt *stmt = NULL;
+	const char *sql = (artist && artist[0])
+						  ? "SELECT path FROM MEDIA_TABLE WHERE artist=? COLLATE NOCASE AND name=? COLLATE NOCASE LIMIT 1"
+						  : "SELECT path FROM MEDIA_TABLE WHERE name=? COLLATE NOCASE LIMIT 1";
+	if (db && sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+		if (artist && artist[0]) {
+			sqlite3_bind_text(stmt, 1, artist, -1, SQLITE_TRANSIENT);
+			sqlite3_bind_text(stmt, 2, title, -1, SQLITE_TRANSIENT);
+		} else {
+			sqlite3_bind_text(stmt, 1, title, -1, SQLITE_TRANSIENT);
+		}
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			const char *path = (const char *)sqlite3_column_text(stmt, 0);
+			if (path && path[0]) {
+				snprintf(path_out, path_size, "%s", path);
+				found = true;
+			}
+		}
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&db_lock);
+	return found;
+}
+
 // One name and the slot it came from, for the batch below.
 typedef struct {
 	const char *name;

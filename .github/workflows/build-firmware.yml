@@ -1,0 +1,201 @@
+name: Build Sonix Firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      r1_stock_url:
+        description: "Optional URL to stock HiBy R1 firmware (.upt or .zip containing .upt). Falls back to R1_ORIGINAL_UPT_URL secret."
+        required: false
+        type: string
+        default: ""
+      r3proii_stock_url:
+        description: "Optional URL to stock HiBy R3 Pro II firmware (.upt or .zip containing .upt). Falls back to R3PROII_ORIGINAL_UPT_URL secret."
+        required: false
+        type: string
+        default: ""
+      strip_debug_tools:
+        description: "Pass --strip-debug-tools to sonix_firmware_packer.sh (~4.5 MB smaller image)"
+        required: false
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-firmware:
+    # The Rockbox MIPS cross-toolchain and squashfs firmware packer require Linux
+    # (POSIX symlinks, permissions, unsquashfs/mksquashfs). Trigger this workflow
+    # from Windows via GitHub Actions and download the built .upt artifacts.
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate language files
+        run: python3 scripts/check_languages.py
+
+      - name: Install build and firmware packing dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            git \
+            pkg-config \
+            wget \
+            curl \
+            xz-utils \
+            bzip2 \
+            gzip \
+            patch \
+            texinfo \
+            bison \
+            flex \
+            gawk \
+            automake \
+            autoconf \
+            libtool \
+            libgmp-dev \
+            libmpfr-dev \
+            libmpc-dev \
+            p7zip-full \
+            squashfs-tools \
+            genisoimage \
+            perl \
+            unzip \
+            python3
+
+      - name: Cache MIPS toolchain, static libs, and LVGL
+        uses: actions/cache@v4
+        with:
+          path: |
+            sonix-player/rockbox-toolchain
+            sonix-player/freetype-target
+            sonix-player/audio-target
+            sonix-player/lvgl
+          key: sonix-mips-toolchain-${{ runner.os }}-${{ hashFiles('sonix-player/rockboxdev/**', 'sonix-player/Makefile') }}
+          restore-keys: |
+            sonix-mips-toolchain-${{ runner.os }}-
+
+      - name: Seal optional streaming keys
+        env:
+          STREAMING_KEYS_INI: ${{ secrets.STREAMING_KEYS_INI }}
+          STREAMING_KEYS_KEY: ${{ secrets.STREAMING_KEYS_KEY }}
+        run: |
+          if [ -z "$STREAMING_KEYS_INI" ]; then
+            echo "No STREAMING_KEYS_INI secret configured; skipping streaming key sealing."
+            exit 0
+          fi
+          cd sonix-player
+          printf '%s\n' "$STREAMING_KEYS_INI" > streaming-keys.ini
+          if [ -n "$STREAMING_KEYS_KEY" ]; then
+            printf '%s\n' "$STREAMING_KEYS_KEY" > streaming-keys.key
+          fi
+          python3 tools/seal_streamkeys.py seal
+
+      - name: Build target binaries (sonix_player and sonix_launch)
+        run: |
+          cd sonix-player
+          chmod +x rockboxdev/rockboxdev.sh
+          make target -j"$(nproc)"
+          ls -lh sonix_player sonix_launch sonix_player_debug
+
+      - name: Download stock HiBy firmware (.upt) if configured
+        env:
+          R1_URL: ${{ inputs.r1_stock_url || secrets.R1_ORIGINAL_UPT_URL }}
+          R3PII_URL: ${{ inputs.r3proii_stock_url || secrets.R3PROII_ORIGINAL_UPT_URL }}
+        run: |
+          set -euo pipefail
+          fetch_upt() {
+            local url="$1"
+            local dest="$2"
+            if [ -z "$url" ]; then
+              return 0
+            fi
+            echo "Downloading $dest..."
+            local tmp="/tmp/stock_download"
+            rm -rf "$tmp"
+            mkdir -p "$tmp"
+            curl -fL --retry 3 -o "$tmp/archive" "$url"
+
+            # Handle either a raw .upt or a .zip archive containing a .upt
+            if unzip -tq "$tmp/archive" >/dev/null 2>&1; then
+              unzip -o "$tmp/archive" -d "$tmp/extracted" >/dev/null
+              local found
+              found="$(find "$tmp/extracted" -type f -iname '*.upt' | head -n 1)"
+              if [ -z "$found" ]; then
+                echo "Error: downloaded zip for $dest did not contain a .upt file." >&2
+                exit 1
+              fi
+              mv "$found" "sonix-packer/$dest"
+            else
+              mv "$tmp/archive" "sonix-packer/$dest"
+            fi
+            rm -rf "$tmp"
+            ls -lh "sonix-packer/$dest"
+          }
+
+          fetch_upt "$R1_URL" "r1_original.upt"
+          fetch_upt "$R3PII_URL" "r3proii_original.upt"
+
+      - name: Pack firmware image(s)
+        id: pack
+        env:
+          STRIP_FLAG: ${{ inputs.strip_debug_tools && '--strip-debug-tools' || '' }}
+        run: |
+          set -euo pipefail
+          cp -f sonix-player/sonix_player sonix-packer/sonix_player
+          cp -f sonix-player/sonix_launch sonix-packer/sonix_launch
+          chmod +x sonix-packer/sonix_firmware_packer.sh
+
+          if [ -f sonix-packer/r1_original.upt ] || [ -f sonix-packer/r3proii_original.upt ]; then
+            cd sonix-packer
+            sudo bash ./sonix_firmware_packer.sh ${STRIP_FLAG}
+            for f in r1.upt r3proii.upt; do
+              if [ -f "$f" ]; then
+                sudo chown "$(id -u):$(id -g)" "$f"
+                ls -lh "$f"
+              fi
+            done
+            echo "packed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No r1_original.upt or r3proii_original.upt provided; skipping .upt packing."
+            echo "You can still use the uploaded sonix_player binary via 'Run dev build from microSD' or pack locally."
+            echo "packed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload target binaries artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonix-player-binaries
+          path: |
+            sonix-player/sonix_player
+            sonix-player/sonix_launch
+            sonix-player/sonix_player_debug
+          if-no-files-found: error
+
+      - name: Upload packed firmware artifact(s)
+        if: steps.pack.outputs.packed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonix-firmware-upt
+          path: |
+            sonix-packer/r1.upt
+            sonix-packer/r3proii.upt
+          if-no-files-found: ignore
+
+      - name: Publish GitHub Release on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            sonix-player/sonix_player
+            sonix-player/sonix_launch
+            sonix-packer/r1.upt
+            sonix-packer/r3proii.upt

@@ -17,6 +17,7 @@
 #include "src/gui/audio/peqpage.h"
 #include "src/gui/nowplaying/coverflow.h"
 #include "src/gui/settings/artistexceptions.h"
+#include "src/gui/settings/aiplaylistsettings.h"
 #include "src/gui/settings/lastfmsettings.h"
 #include "src/gui/settings/listenbrainzsettings.h"
 #include "src/gui/library/medialist.h"
@@ -1906,6 +1907,9 @@ void musicsettings_init(gui_config_t *cfg) {
 
 	listenbrainzsettings_init(cfg);
 	settingsrow_add(container, "listenbrainz", NULL, switch_screen_cb, listenbrainzsettings_screen());
+
+	aiplaylistsettings_init(cfg);
+	settingsrow_add(container, "aiplaylist_title", NULL, switch_screen_cb, aiplaylistsettings_screen());
 
 	settingsrow_heading(container, "musicsettings_section_playback");
 	build_playback_page(cfg);

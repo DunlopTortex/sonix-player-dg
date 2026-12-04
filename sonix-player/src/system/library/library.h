@@ -402,6 +402,17 @@ library_quality_t library_track_quality(const char *path, int *rate_out, int *bi
 // -1 when it is not indexed or the scan could not read it.
 long library_track_duration(const char *path);
 
+// Streams every indexed track with full metadata needed for external sync
+// (AI Playlist Server). Runs under the index lock, so `cb` must not call back
+// into library.h. Return false from `cb` to stop early.
+typedef bool (*library_sync_track_cb)(const char *path, const char *title, const char *artist, const char *album,
+									  long duration_seconds, void *user);
+int library_for_each_track_sync(library_sync_track_cb cb, void *user);
+
+// Finds the first indexed track whose artist and title match (case-insensitive).
+// Used as a fallback when a server-returned playlist track's path has moved.
+bool library_find_track_by_artist_title(const char *artist, const char *title, char *path_out, size_t path_size);
+
 // --- Favourites ---
 //
 // A small table of starred tracks, in its own right rather than a view over

@@ -11,6 +11,7 @@
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/shell/keyboard.h"
+#include "src/gui/library/aiplaylistpage.h"
 #include "src/gui/library/medialist.h"
 #include "src/gui/nowplaying/player.h"
 #include "src/gui/shell/popover.h"
@@ -1201,6 +1202,14 @@ static void new_playlist_cb(lv_event_t *e) {
 	name_layer_show(NULL);
 }
 
+static void ai_playlist_cb(lv_event_t *e) {
+	if (player_sheet_drag_active() || switcher_back_drag_active()) {
+		return;
+	}
+	(void)e;
+	aiplaylistpage_open();
+}
+
 // ---------------------------------------------------------------------------
 // Building
 // ---------------------------------------------------------------------------
@@ -1242,6 +1251,34 @@ static void rebuild_rows(void) {
 	lv_obj_add_style(new_label, &theme_style_text, 0);
 	lv_obj_set_style_text_font(new_label, &font_ui_24, 0);
 	lv_obj_set_style_text_color(new_label, theme()->accent, 0);
+
+	if (!picking) {
+		lv_obj_t *ai_row = lv_btn_create(list);
+		lv_obj_set_size(ai_row, lv_pct(100), ROW_HEIGHT);
+		lv_obj_add_style(ai_row, &theme_style_card, 0);
+		lv_obj_add_style(ai_row, &theme_style_card_pressed, LV_STATE_PRESSED);
+		lv_obj_set_style_radius(ai_row, ROW_RADIUS, 0);
+		lv_obj_set_style_border_width(ai_row, 0, 0);
+		lv_obj_set_style_shadow_width(ai_row, 0, 0);
+		lv_obj_set_style_pad_hor(ai_row, 16, 0);
+		lv_obj_set_style_pad_column(ai_row, 14, 0);
+		lv_obj_set_flex_flow(ai_row, LV_FLEX_FLOW_ROW);
+		lv_obj_set_flex_align(ai_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_event_bubble(ai_row, true);
+		lv_obj_add_event_cb(ai_row, ai_playlist_cb, LV_EVENT_CLICKED, NULL);
+
+		lv_obj_t *ai_icon = lv_image_create(ai_row);
+		lv_image_set_src(ai_icon, &icon_download);
+		lv_obj_add_style(ai_icon, &theme_style_icon, 0);
+		lv_obj_set_style_image_recolor(ai_icon, theme()->accent, 0);
+		lv_obj_set_style_image_recolor_opa(ai_icon, LV_OPA_COVER, 0);
+
+		lv_obj_t *ai_label = lv_label_create(ai_row);
+		lv_label_set_text(ai_label, tr("aiplaylist_page_title"));
+		lv_obj_add_style(ai_label, &theme_style_text, 0);
+		lv_obj_set_style_text_font(ai_label, &font_ui_24, 0);
+		lv_obj_set_style_text_color(ai_label, theme()->accent, 0);
+	}
 
 	int count = 0;
 	if (picking && pending_qobuz_id > 0) {
