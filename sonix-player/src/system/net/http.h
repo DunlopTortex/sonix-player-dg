@@ -170,6 +170,12 @@ typedef struct {
 // fails, or the status is not 200.
 bool http_stream_open(http_stream_t *st, const char *url, int timeout_secs);
 
+// The same for a file rather than a station: `extra_headers` (lines ending in
+// "\r\n", or NULL) are sent in place of the ICY request, which a file server
+// has no use for. They go to the first hop only, never to where a redirect
+// leads, since they usually carry a credential.
+bool http_stream_open_ex(http_stream_t *st, const char *url, const char *extra_headers, int timeout_secs);
+
 // Reads up to `len` bytes of *audio* into buf: any ICY metadata blocks in the
 // way are consumed and parsed out, never handed to the caller. Returns the
 // number of bytes read, 0 at end of stream, -1 on error.

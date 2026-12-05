@@ -170,6 +170,7 @@ This is everything Sonix Player can do today, on both the **R1** and the **R3 Pr
 - **Wi-Fi transfer** - open `sonix-transfer.local` (or the address on screen) in a browser on the same Wi-Fi to upload files and folders, download, rename, move and delete, and see hidden files. Music stops while it is on.
 - **SonixLink** - control the player from the SonixLink app on your phone, over Wi-Fi or Bluetooth: browse the library, the queue and the favourites, with covers.
 - **USB storage** - with the player on, connect it to a computer or a phone with the cable and the microSD shows up as a drive. With Detect changes on, the library picks up the new music when you unplug it.
+- **Shared music (AI Playlist Server)** - upload music files, folders or archives (zip, rar, 7z, tar, gz, bz2, xz) to your AI Playlist Server at `http://<server>:5050/library`, or with **Add Music...** in the server's settings. Every player connected to that server downloads the songs it doesn't already have into the `Shared Music` folder on the card, and adds them to the library. It checks every 15 minutes while Wi-Fi is on, or right away with **Check for new music now** (Settings > Music > AI Playlist Server). You can turn the automatic download off there.
 
 ## Control centre and status bar
 

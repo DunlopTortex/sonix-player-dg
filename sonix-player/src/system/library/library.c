@@ -6865,6 +6865,22 @@ bool library_card_returned(const char *root) {
 	return true;
 }
 
+bool library_detect_changes_now(const char *root) {
+	if (!library_is_open() || scan_running || library_track_count() == 0) {
+		return false;
+	}
+	if (update_listener) {
+		update_listener(LIBRARY_UPDATE_LOOKING, 0, 0, 0);
+	}
+	if (!scan_launch(root, SCAN_UPDATE)) {
+		if (update_listener) {
+			update_listener(LIBRARY_UPDATE_STOPPED, 0, 0, 0);
+		}
+		return false;
+	}
+	return true;
+}
+
 bool library_log_database(void) { return config_get_bool("library", "log_database", false); }
 
 void library_set_log_database(bool enabled) {

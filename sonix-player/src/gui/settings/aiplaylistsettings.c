@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/library/aiplaylistpage.h"
@@ -15,7 +16,9 @@
 #include "src/system/core/lang.h"
 #include "src/system/core/utils.h"
 #include "src/system/library/aiplaylist.h"
+#include "src/system/device/system.h"
 #include "src/system/library/library.h"
+#include "src/system/library/sharedmusic.h"
 #include "src/system/net/wifi.h"
 
 typedef enum {
@@ -30,6 +33,10 @@ static lv_obj_t *device_id_value;
 static lv_obj_t *access_key_value;
 static lv_obj_t *status_value;
 static lv_obj_t *note_label;
+static lv_obj_t *shared_toggle;
+static lv_obj_t *shared_status_value;
+static lv_obj_t *shared_note_label;
+static lv_timer_t *shared_poll_timer;
 
 static lv_obj_t *edit_screen;
 static lv_obj_t *edit_title;
@@ -50,6 +57,146 @@ static bool network_ready(void) {
 	wifi_get_status(&st);
 	return st.state == WIFI_STATE_CONNECTED && st.ip[0] != '\0';
 #endif
+}
+
+// ---------------------------------------------------------------------------
+// Shared music (files uploaded to the server, fetched onto the card)
+// ---------------------------------------------------------------------------
+
+static void refresh_shared(void) {
+	if (!shared_status_value) {
+		return;
+	}
+	if (sharedmusic_auto_enabled()) {
+		lv_obj_add_state(shared_toggle, LV_STATE_CHECKED);
+	} else {
+		lv_obj_remove_state(shared_toggle, LV_STATE_CHECKED);
+	}
+
+	sharedmusic_status_t st;
+	sharedmusic_get_status(&st);
+	if (st.running) {
+		if (st.total > 0) {
+			lv_label_set_text_fmt(shared_status_value, tr("sharedmusic_progress"), st.done, st.total);
+		} else {
+			lv_label_set_text(shared_status_value, tr("sharedmusic_checking"));
+		}
+	} else if (st.last_error[0]) {
+		lv_label_set_text(shared_status_value, st.last_error);
+	} else if (st.last_check > 0) {
+		lv_label_set_text_fmt(shared_status_value, tr("sharedmusic_result"), st.downloaded, st.skipped);
+	} else {
+		lv_label_set_text(shared_status_value, tr("sharedmusic_never"));
+	}
+
+	char folder[128];
+	sharedmusic_get_folder(folder, sizeof(folder));
+	char url[AIPLAYLIST_URL_MAX];
+	aiplaylist_get_server_url(url, sizeof(url));
+	lv_label_set_text_fmt(shared_note_label, tr("sharedmusic_note"), url[0] ? url : "http://<server>:5050", folder);
+}
+
+static void shared_poll_cb(lv_timer_t *t) {
+	(void)t;
+	refresh_shared();
+}
+
+typedef struct {
+	int downloaded;
+	int skipped;
+	bool manual;
+	char error[SHAREDMUSIC_ERR_MAX];
+} shared_note_t;
+
+// A library limited to some folders would never look in the shared one: it
+// joins the list, so what was fetched is indexed now and by every later scan.
+static void include_shared_folder_in_scan(void) {
+	char folder[128];
+	sharedmusic_get_folder(folder, sizeof(folder));
+	int count = 0;
+	char **names = library_scan_folders(&count);
+	if (count == 0) {
+		library_scan_folders_free(names, count);
+		return; // the whole card is read already
+	}
+	for (int i = 0; i < count; i++) {
+		if (strcasecmp(names[i], folder) == 0) {
+			library_scan_folders_free(names, count);
+			return;
+		}
+	}
+	const char **list = malloc(sizeof(*list) * (size_t)(count + 1));
+	if (list) {
+		for (int i = 0; i < count; i++) {
+			list[i] = names[i];
+		}
+		list[count] = folder;
+		library_scan_folders_set(list, count + 1);
+		free(list);
+	}
+	library_scan_folders_free(names, count);
+}
+
+static void shared_done_cb(void *arg) {
+	shared_note_t *n = arg;
+	if (n->downloaded > 0) {
+		include_shared_folder_in_scan();
+		// Retried by the next check's own call if a scan holds the index now:
+		// Detect changes then finds these files along with whatever came later.
+		library_detect_changes_now(storage_sd_root());
+		char msg[128];
+		snprintf(msg, sizeof(msg), tr(n->downloaded == 1 ? "sharedmusic_added_one" : "sharedmusic_added"),
+				 n->downloaded);
+		toast_success(msg);
+	} else if (n->manual) {
+		if (n->error[0]) {
+			toast_error(n->error);
+		} else {
+			toast_success("sharedmusic_up_to_date");
+		}
+	}
+	refresh_shared();
+	free(n);
+}
+
+// On the shared music worker thread.
+static void shared_listener(int downloaded, int skipped, const char *error, bool manual) {
+	shared_note_t *n = calloc(1, sizeof(*n));
+	if (!n) {
+		return;
+	}
+	n->downloaded = downloaded;
+	n->skipped = skipped;
+	n->manual = manual;
+	snprintf(n->error, sizeof(n->error), "%s", error ? error : "");
+	if (!gui_post(shared_done_cb, n)) {
+		free(n);
+	}
+}
+
+static void shared_toggle_cb(lv_event_t *e) {
+	(void)e;
+	sharedmusic_set_auto_enabled(lv_obj_has_state(shared_toggle, LV_STATE_CHECKED));
+	refresh_shared();
+}
+
+static void shared_check_cb(lv_event_t *e) {
+	(void)e;
+	if (!aiplaylist_is_configured()) {
+		toast_error("aiplaylist_configure_first");
+		return;
+	}
+	if (!network_ready()) {
+		toast_error("enable_wi_fi_first");
+		return;
+	}
+	sharedmusic_status_t st;
+	sharedmusic_get_status(&st);
+	if (st.running) {
+		return;
+	}
+	sharedmusic_check_now();
+	toast_plain("sharedmusic_checking");
 }
 
 static void refresh(void) {
@@ -77,6 +224,7 @@ static void refresh(void) {
 	}
 
 	lv_label_set_text(note_label, tr("aiplaylist_settings_note"));
+	refresh_shared();
 }
 
 static void open_editor(edit_field_kind_t kind) {
@@ -234,6 +382,17 @@ static void edit_accept_cb(lv_event_t *e) {
 static void loaded_cb(lv_event_t *e) {
 	(void)e;
 	refresh();
+	if (!shared_poll_timer) {
+		shared_poll_timer = lv_timer_create(shared_poll_cb, 1000, NULL);
+	}
+}
+
+static void unloaded_cb(lv_event_t *e) {
+	(void)e;
+	if (shared_poll_timer) {
+		lv_timer_delete(shared_poll_timer);
+		shared_poll_timer = NULL;
+	}
 }
 
 void aiplaylistsettings_init(gui_config_t *cfg) {
@@ -261,7 +420,26 @@ void aiplaylistsettings_init(gui_config_t *cfg) {
 	lv_obj_set_style_text_font(note_label, &font_ui_22, 0);
 	lv_label_set_text(note_label, tr("aiplaylist_settings_note"));
 
+	// Shared music: what is uploaded to the server comes down to the card.
+	settingsrow_heading(container, "sharedmusic_heading");
+	settingsrow_toggle(container, "sharedmusic_auto", &shared_toggle, shared_toggle_cb);
+	settingsrow_action(container, "sharedmusic_check_now", shared_check_cb, NULL);
+	settingsrow_add(container, "sharedmusic_status", &shared_status_value, NULL, NULL);
+	lv_label_set_long_mode(shared_status_value, LV_LABEL_LONG_DOT);
+	lv_obj_set_style_max_width(shared_status_value, lv_pct(60), 0);
+	lv_obj_set_height(shared_status_value, lv_font_get_line_height(&font_ui_24));
+
+	shared_note_label = lv_label_create(container);
+	lv_label_set_long_mode(shared_note_label, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(shared_note_label, lv_pct(100));
+	lv_obj_add_style(shared_note_label, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(shared_note_label, &font_ui_22, 0);
+
+	sharedmusic_set_listener(shared_listener);
+	sharedmusic_start();
+
 	lv_obj_add_event_cb(page_screen, loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
+	lv_obj_add_event_cb(page_screen, unloaded_cb, LV_EVENT_SCREEN_UNLOADED, NULL);
 	switcher_attach_back_gesture(page_screen);
 
 	// Text entry screen (shared for Server URL, Device ID, and Access Key)

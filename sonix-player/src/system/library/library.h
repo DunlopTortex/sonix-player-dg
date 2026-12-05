@@ -164,6 +164,12 @@ bool library_organize_check(void);
 // well: after the run, or on its own when the setting is off.
 bool library_card_returned(const char *root);
 
+// A Detect changes run started now, whether or not the setting is on: for
+// something on the device that has just written files to the card itself (the
+// shared music the AI Playlist Server hands out) and knows they are there.
+// False when there is no index, nothing in it yet, or a scan is running.
+bool library_detect_changes_now(const char *root);
+
 // Told about a Detect changes run: LOOKING as soon as it is asked for, on the
 // thread that asked; then, on the scan thread, ADDING with the number of new
 // files (`added`) and of changed ones (`updated`) when there are some and they

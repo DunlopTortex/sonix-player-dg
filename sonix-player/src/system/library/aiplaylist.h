@@ -46,6 +46,15 @@ void aiplaylist_get_access_key(char *out, size_t size);
 bool aiplaylist_set_access_key(const char *access_key);
 
 bool aiplaylist_is_configured(void);
+
+// For other clients of the same server (sharedmusic.c): the "X-Access-Key"
+// header line, or NULL when no key is set; a URL on the server, either
+// "<server><path>" or, with per_device, "<server>/api/devices/<id><path>"
+// (false when no server is set or it does not fit); and the reason a request
+// failed, taken from the server's {"error": ...} body when it sent one.
+const char *aiplaylist_auth_header(char *buf, size_t size);
+bool aiplaylist_server_url_for(const char *path, bool per_device, char *out, size_t size);
+void aiplaylist_describe_http_error(char *out, size_t size, int status, const char *resp, const char *fallback);
 void aiplaylist_get_status(aiplaylist_status_t *out);
 
 // Syncs all indexed tracks in MEDIA_TABLE to POST /api/devices/sync.

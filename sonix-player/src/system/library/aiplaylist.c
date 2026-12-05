@@ -199,6 +199,8 @@ static const char *build_auth_header(char *buf, size_t size) {
 	return buf;
 }
 
+const char *aiplaylist_auth_header(char *buf, size_t size) { return build_auth_header(buf, size); }
+
 bool aiplaylist_is_configured(void) {
 	char url[AIPLAYLIST_URL_MAX];
 	aiplaylist_get_server_url(url, sizeof(url));
@@ -345,6 +347,29 @@ static void url_encode(const char *src, char *out, size_t out_size) {
 	if (out_size > 0) {
 		out[o] = '\0';
 	}
+}
+
+bool aiplaylist_server_url_for(const char *path, bool per_device, char *out, size_t size) {
+	char base_url[AIPLAYLIST_URL_MAX];
+	aiplaylist_get_server_url(base_url, sizeof(base_url));
+	if (!base_url[0] || !out || size == 0) {
+		return false;
+	}
+	int n;
+	if (per_device) {
+		char device_id[AIPLAYLIST_DEVICE_ID_MAX];
+		char encoded_id[AIPLAYLIST_DEVICE_ID_MAX * 3];
+		aiplaylist_get_device_id(device_id, sizeof(device_id));
+		url_encode(device_id, encoded_id, sizeof(encoded_id));
+		n = snprintf(out, size, "%s/api/devices/%s%s", base_url, encoded_id, path ? path : "");
+	} else {
+		n = snprintf(out, size, "%s%s", base_url, path ? path : "");
+	}
+	return n > 0 && (size_t)n < size;
+}
+
+void aiplaylist_describe_http_error(char *out, size_t size, int status, const char *resp, const char *fallback) {
+	format_http_error(out, size, status, resp, fallback);
 }
 
 // ---------------------------------------------------------------------------
