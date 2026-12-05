@@ -159,7 +159,9 @@ lv_obj_t *medialist_albums_screen;
 // buckets, and two spellings of the same number is how they would drift apart.
 #define INDEX_BUCKETS LIBRARY_INDEX_BUCKETS
 #define INDEX_PAST_Z_SLOT LIBRARY_INDEX_PAST_Z_SLOT
-#define INDEX_BAR_WIDTH 28
+#define INDEX_BAR_WIDTH 30		// the pill that is drawn
+#define INDEX_TOUCH_WIDTH 56	// what takes the finger: the pill plus a margin to its left,
+							// running to the screen's edge. A thumb lands wider than 30px.
 #define INDEX_HIDE_MS 2500	// no scrolling and no touch for this long: it goes
 #define INDEX_HINT_MS 450	// the big letter outstays the finger by a moment
 #define INDEX_MIN_ROWS 30	// shorter lists are quicker to just scroll
@@ -331,6 +333,7 @@ typedef struct {
 	// top to bottom -- already turned round on a Z-A list -- and holds the row
 	// each letter jumps to.
 	lv_obj_t *index_bar;
+	lv_obj_t *index_pill; // the drawn strip, inside the wider touch area
 	lv_obj_t *index_letters[INDEX_BUCKETS];
 	lv_obj_t *index_hint;
 	lv_obj_t *index_hint_label;
@@ -2267,11 +2270,16 @@ static void index_go(panel_t *p, int slot) {
 // worked out from the strip's height: the row of labels is laid out with even
 // gaps around it, so it does not quite fill the box, and arithmetic on the box
 // answers a press near either end with the neighbouring letter.
+//
+// Each letter owns the band from halfway to the letter above to halfway to the
+// one below, so the gaps between the labels split evenly between their two
+// neighbours instead of all going to the lower one.
 static void index_go_at(panel_t *p, lv_point_t point) {
-	for (int slot = 0; slot < INDEX_BUCKETS; slot++) {
-		lv_area_t area;
-		lv_obj_get_coords(p->index_letters[slot], &area);
-		if (point.y <= area.y2) {
+	for (int slot = 0; slot < INDEX_BUCKETS - 1; slot++) {
+		lv_area_t here, below;
+		lv_obj_get_coords(p->index_letters[slot], &here);
+		lv_obj_get_coords(p->index_letters[slot + 1], &below);
+		if (point.y < (here.y2 + below.y1 + 1) / 2) {
 			index_go(p, slot);
 			return;
 		}
@@ -2486,8 +2494,8 @@ static void sort_icon_paint(panel_t *p) {
 static void index_theme_refresh(void) {
 	panel_t *panels[] = {&panel_names, &panel_tracks, &panel_artist_albums};
 	for (size_t i = 0; i < sizeof(panels) / sizeof(panels[0]); i++) {
-		if (panels[i]->index_bar) {
-			lv_obj_set_style_bg_color(panels[i]->index_bar, theme()->surface, 0);
+		if (panels[i]->index_pill) {
+			lv_obj_set_style_bg_color(panels[i]->index_pill, theme()->surface, 0);
 		}
 		if (panels[i]->index_hint) {
 			lv_obj_set_style_bg_color(panels[i]->index_hint, theme()->accent, 0);
@@ -2500,13 +2508,29 @@ static void index_theme_refresh(void) {
 static void index_build(panel_t *p, gui_config_t *cfg) {
 	int content_top = settingsrow_content_top(cfg);
 
+	// The object is the touch area: INDEX_TOUCH_WIDTH wide and flush with the
+	// right edge, so a press anywhere from the bezel to a little left of the
+	// letters counts. The visible pill is drawn as its outline, inset on the
+	// right; the rest of the box stays transparent. (An extended click area
+	// would not do: it grows every side, and the top would reach into the
+	// header's buttons.)
 	p->index_bar = lv_obj_create(p->screen);
 	lv_obj_remove_style_all(p->index_bar);
-	lv_obj_set_size(p->index_bar, INDEX_BAR_WIDTH, cfg->screen_height - content_top - 8);
-	lv_obj_align(p->index_bar, LV_ALIGN_TOP_RIGHT, -2, content_top + 4);
-	lv_obj_set_style_bg_color(p->index_bar, theme()->surface, 0);
-	lv_obj_set_style_bg_opa(p->index_bar, LV_OPA_60, 0);
-	lv_obj_set_style_radius(p->index_bar, INDEX_BAR_WIDTH / 2, 0);
+	lv_obj_set_size(p->index_bar, INDEX_TOUCH_WIDTH, cfg->screen_height - content_top - 8);
+	lv_obj_align(p->index_bar, LV_ALIGN_TOP_RIGHT, 0, content_top + 4);
+	lv_obj_set_style_bg_opa(p->index_bar, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_pad_left(p->index_bar, INDEX_TOUCH_WIDTH - INDEX_BAR_WIDTH - 2, 0);
+	lv_obj_set_style_pad_right(p->index_bar, 2, 0);
+	p->index_pill = lv_obj_create(p->index_bar);
+	lv_obj_remove_style_all(p->index_pill);
+	lv_obj_set_ignore_layout(p->index_pill, true);
+	lv_obj_set_size(p->index_pill, INDEX_BAR_WIDTH, LV_PCT(100));
+	lv_obj_align(p->index_pill, LV_ALIGN_RIGHT_MID, 0, 0);
+	lv_obj_set_style_bg_color(p->index_pill, theme()->surface, 0);
+	lv_obj_set_style_bg_opa(p->index_pill, LV_OPA_60, 0);
+	lv_obj_set_style_radius(p->index_pill, INDEX_BAR_WIDTH / 2, 0);
+	lv_obj_set_clickable(p->index_pill, false);
+	lv_obj_set_scrollable(p->index_pill, false);
 	lv_obj_set_scrollable(p->index_bar, false);
 	lv_obj_set_hidden(p->index_bar, true);
 	lv_obj_set_flex_flow(p->index_bar, LV_FLEX_FLOW_COLUMN);
