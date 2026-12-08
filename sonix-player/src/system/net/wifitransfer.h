@@ -66,6 +66,11 @@ bool wifitransfer_running(void);
 // the automatic shutdown cares about.
 bool wifitransfer_busy(void);
 
+// Whether a browser has written to the card -- uploaded, moved, deleted or
+// made a folder -- since the last time this was asked. Each change is
+// reported once.
+bool wifitransfer_card_changed(void);
+
 // The name to type into the browser -- "http://sonix-transfer.local" -- or an
 // empty string when the responder that publishes it is not up.
 //

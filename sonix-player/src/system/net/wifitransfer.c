@@ -56,6 +56,11 @@
 #define CONF_PATH "/tmp/sonix-thttpd.conf"
 #define CONF_NAMED "/tmp/sonix-thttpd-80.conf"
 
+// Both servers' request log, one line per request. Read back by
+// wifitransfer_card_changed() to learn that a browser has written to the card;
+// in /tmp for the same reason, and emptied on every start.
+#define LOG_PATH "/tmp/sonix-thttpd.log"
+
 // Where the CGI programs look for the card. Not a choice: it is compiled into
 // all six of them, along with sd_1 and the two udisk names.
 #define CGI_CARD_ROOT "/data/mnt/sd_0"
@@ -603,7 +608,7 @@ static bool write_config(const char *web_root, int port, const char *conf_path, 
 	fprintf(f, "user=root\n");
 	fprintf(f, "port=%d\n", port);
 	fprintf(f, "pidfile=%s\n", pidfile);
-	fprintf(f, "logfile=/dev/null\n");
+	fprintf(f, "logfile=%s\n", LOG_PATH);
 	fprintf(f, "cgipat=**.cgi|list|upload|download|create|move|delete|sonix-list\n");
 
 	// Nothing served here may be cached without asking first.
@@ -685,6 +690,10 @@ static bool start_server(void) {
 	}
 
 	const char *web_root = prepare_web_root();
+
+	// A fresh log for a fresh server: what an earlier one served has been
+	// answered already.
+	unlink(LOG_PATH);
 
 	// The beacon first, the way cgic_enable orders them. It daemonises itself,
 	// so this returns straight away. Not fatal if it is missing: it is only
@@ -795,26 +804,33 @@ bool wifitransfer_running(void) {
 	return cached;
 }
 
-// Whether a browser is doing something through the server right now.
+// What the CGI programs in /proc say: thttpd runs one per request and it lives
+// as long as the request does -- an upload's for as long as the file is still
+// arriving. Both spellings, because the page asks for "upload" and the
+// firmware's own names end in .cgi; and the player's own listing program,
+// linked in as sonix-list.
 //
-// thttpd runs one CGI program per request and the program lives as long as the
-// request does -- an upload's for as long as the file is still arriving -- so
-// one of them in /proc is the server at work. Both spellings, because the page
-// asks for "upload" and the firmware's own names end in .cgi; and the player's
-// own listing program, linked in as sonix-list.
-//
-// Cached for a second like the answer above: the power loop asks four times a
-// second, and this is a walk of /proc per name.
-bool wifitransfer_busy(void) {
-	static const char *const cgis[] = {"upload",   "upload.cgi", "download", "download.cgi", "move",
-									   "move.cgi", "delete",	 "delete.cgi", "create",	   "create.cgi",
-									   "list",	   "list.cgi",	 "sonix-list"};
-	static bool cached;
+// One walk of /proc for all of them, cached for a second like the answer
+// above: the power loop asks four times a second.
+#define CGI_ANY 1u
+#define CGI_WRITING 2u
+
+static unsigned cgi_activity(void) {
+	static const struct {
+		const char *name;
+		bool writes;
+	} cgis[] = {
+		{"upload", true},	   {"upload.cgi", true}, {"move", true},		  {"move.cgi", true},
+		{"delete", true},	   {"delete.cgi", true}, {"create", true},		  {"create.cgi", true},
+		{"download", false}, {"download.cgi", false}, {"list", false},	  {"list.cgi", false},
+		{"sonix-list", false},
+	};
+	static unsigned cached;
 	static uint32_t cached_at;
 	static bool have;
 
 	if (!g_enabled) {
-		return false;
+		return 0;
 	}
 
 	struct timespec ts;
@@ -824,13 +840,74 @@ bool wifitransfer_busy(void) {
 		return cached;
 	}
 
-	cached = false;
-	for (unsigned i = 0; i < sizeof(cgis) / sizeof(cgis[0]) && !cached; i++) {
-		cached = process_running(cgis[i]);
+	unsigned found = 0;
+	DIR *proc = opendir("/proc");
+	if (proc) {
+		struct dirent *de;
+		while ((found & CGI_WRITING) == 0 && (de = readdir(proc)) != NULL) {
+			if (de->d_name[0] < '0' || de->d_name[0] > '9') {
+				continue;
+			}
+			char path[320];
+			snprintf(path, sizeof(path), "/proc/%s/comm", de->d_name);
+			FILE *f = fopen(path, "r");
+			if (!f) {
+				continue;
+			}
+			char comm[64] = "";
+			if (fgets(comm, sizeof(comm), f)) {
+				comm[strcspn(comm, "\r\n")] = '\0';
+				for (unsigned i = 0; i < sizeof(cgis) / sizeof(cgis[0]); i++) {
+					if (strcmp(comm, cgis[i].name) == 0) {
+						found |= CGI_ANY | (cgis[i].writes ? CGI_WRITING : 0);
+						break;
+					}
+				}
+			}
+			fclose(f);
+		}
+		closedir(proc);
 	}
+
+	cached = found;
 	cached_at = now;
 	have = true;
 	return cached;
+}
+
+bool wifitransfer_busy(void) { return (cgi_activity() & CGI_ANY) != 0; }
+
+// The log first: thttpd writes a line as it hands each request to its program,
+// so even an upload over in a few milliseconds -- quicker than anything that
+// samples /proc would see -- leaves one. Every request that changes the card is
+// a POST (upload, create, move, delete); listings and downloads are GETs. A
+// write program seen running counts as well, in case the log cannot be read.
+bool wifitransfer_card_changed(void) {
+	static long offset;
+	bool changed = (cgi_activity() & CGI_WRITING) != 0;
+
+	FILE *f = fopen(LOG_PATH, "r");
+	if (!f) {
+		offset = 0;
+		return changed;
+	}
+	if (fseek(f, 0, SEEK_END) == 0) {
+		long size = ftell(f);
+		if (size < offset) {
+			offset = 0; // a new server, a new log
+		}
+		if (size > offset && fseek(f, offset, SEEK_SET) == 0) {
+			char line[512];
+			while (fgets(line, sizeof(line), f)) {
+				if (strstr(line, "\"POST ")) {
+					changed = true;
+				}
+			}
+			offset = size;
+		}
+	}
+	fclose(f);
+	return changed;
 }
 
 void wifitransfer_url(char *out, int size) {

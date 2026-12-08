@@ -45,6 +45,12 @@ lv_obj_t *wifitransfer_screen;
 // running before anything is switched off.
 #define WT_LINK_GRACE_TICKS 6
 
+// How long the browser has to have stopped writing to the card before the
+// library goes looking for what changed. A folder goes up one file after the
+// other with a moment between them; looking after every file would start a
+// run per file.
+#define WT_SETTLE_MS 5000
+
 static lv_obj_t *toggle;
 static lv_obj_t *status_label;
 static lv_obj_t *url_label;
@@ -54,6 +60,10 @@ static lv_obj_t *wifi_row;
 static lv_timer_t *poll_timer;
 
 static int watchdog_ticks;
+
+// The browser has written to the card and the library has not looked yet.
+static bool changes_pending;
+static uint32_t changes_at;
 
 // Keys taken verbatim from the stock firmware's own strings for this page
 // (/usr/resource/str/italy/wifi_song.ini), which are a better source than a
@@ -239,10 +249,47 @@ static void stop_playback_and_warn(void) {
 	gui_notify_popup(WT_STOP_PLAY);
 }
 
-// The browser may have changed the card while the server was up: deleted a
-// database, added music, taken some away. What changed is looked at the same
-// way as a card back from a computer.
+// The browser has changed the card: added music, taken some away, perhaps
+// deleted a database. The databases are checked for replacement, and the
+// library looks for the new and the missing files whether or not Detect
+// changes is on -- that setting is about cards that come back from elsewhere,
+// and these are files the player itself has just been handed.
+//
+// False when a scan is already running: that one may have walked past the new
+// files, so the look waits for it to finish.
+static bool card_changes_apply(void) {
+	if (library_scan_running()) {
+		return false;
+	}
+	changes_pending = false;
+	storage_card_files_recheck();
+	library_detect_changes_now(storage_sd_root());
+	return true;
+}
+
+// Noted on every poll while the server is up, acted on once the writing has
+// stopped for WT_SETTLE_MS and nothing is still arriving.
+static void card_changes_poll(void) {
+	if (wifitransfer_card_changed()) {
+		changes_pending = true;
+		changes_at = lv_tick_get();
+	}
+	if (changes_pending && lv_tick_elaps(changes_at) >= WT_SETTLE_MS && !wifitransfer_busy()) {
+		card_changes_apply();
+	}
+}
+
+// The server has gone down. What the browser wrote and the library has not
+// seen yet is looked at now; otherwise the card is treated like one back from
+// a computer, as it always was.
 static void transfer_finished(void) {
+	if (wifitransfer_card_changed()) {
+		changes_pending = true;
+	}
+	if (changes_pending && card_changes_apply()) {
+		return;
+	}
+	changes_pending = false;
 	storage_card_files_recheck();
 	library_card_returned(storage_sd_root());
 }
@@ -335,6 +382,8 @@ static void poll_cb(lv_timer_t *timer) {
 		set_transfer(false);
 		return;
 	}
+
+	card_changes_poll();
 
 	if (++watchdog_ticks >= WT_WATCHDOG_TICKS) {
 		watchdog_ticks = 0;
