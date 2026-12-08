@@ -795,6 +795,44 @@ bool wifitransfer_running(void) {
 	return cached;
 }
 
+// Whether a browser is doing something through the server right now.
+//
+// thttpd runs one CGI program per request and the program lives as long as the
+// request does -- an upload's for as long as the file is still arriving -- so
+// one of them in /proc is the server at work. Both spellings, because the page
+// asks for "upload" and the firmware's own names end in .cgi; and the player's
+// own listing program, linked in as sonix-list.
+//
+// Cached for a second like the answer above: the power loop asks four times a
+// second, and this is a walk of /proc per name.
+bool wifitransfer_busy(void) {
+	static const char *const cgis[] = {"upload",   "upload.cgi", "download", "download.cgi", "move",
+									   "move.cgi", "delete",	 "delete.cgi", "create",	   "create.cgi",
+									   "list",	   "list.cgi",	 "sonix-list"};
+	static bool cached;
+	static uint32_t cached_at;
+	static bool have;
+
+	if (!g_enabled) {
+		return false;
+	}
+
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	uint32_t now = (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
+	if (have && (uint32_t)(now - cached_at) < WT_RUNNING_CACHE_MS) {
+		return cached;
+	}
+
+	cached = false;
+	for (unsigned i = 0; i < sizeof(cgis) / sizeof(cgis[0]) && !cached; i++) {
+		cached = process_running(cgis[i]);
+	}
+	cached_at = now;
+	have = true;
+	return cached;
+}
+
 void wifitransfer_url(char *out, int size) {
 	if (!out || size <= 0) {
 		return;

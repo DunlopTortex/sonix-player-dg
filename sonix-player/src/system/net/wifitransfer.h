@@ -60,6 +60,12 @@ bool wifitransfer_get_enabled(void);
 // what the page should believe, not the flag above.
 bool wifitransfer_running(void);
 
+// Whether a request is being served right now: a file arriving, one going out,
+// a move, a delete or a listing. Unlike wifitransfer_running(), false for a
+// server that is merely switched on and waiting -- which is the difference
+// the automatic shutdown cares about.
+bool wifitransfer_busy(void);
+
 // The name to type into the browser -- "http://sonix-transfer.local" -- or an
 // empty string when the responder that publishes it is not up.
 //
