@@ -281,7 +281,7 @@ static void card_changes_poll(void) {
 
 // The server has gone down. What the browser wrote and the library has not
 // seen yet is looked at now; otherwise the card is treated like one back from
-// a computer, as it always was.
+// a computer.
 static void transfer_finished(void) {
 	if (wifitransfer_card_changed()) {
 		changes_pending = true;
