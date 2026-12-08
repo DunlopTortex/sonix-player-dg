@@ -509,7 +509,9 @@ static void key_async_cb(void *user_data) {
 	// that transport is not what the device is doing. Pressing them then does
 	// not do nothing -- it starts a local track underneath whatever is actually
 	// going on, which is worse than nothing.
-	if (usbdac_is_active() || wifitransfer_running()) {
+	// The Wi-Fi transfer only while its page is in front: it runs in the
+	// background too, and away from the page the player is in use as usual.
+	if (usbdac_is_active() || (wifitransfer_running() && lv_screen_active() == wifitransfer_screen)) {
 		return;
 	}
 	// The same while the metronome holds the output.

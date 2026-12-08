@@ -681,9 +681,9 @@ static bool bluetooth_in_use(void) {
 // list as "the radio has to stay up".
 //
 // A pair of headphones merely connected is not on it: a silent link is exactly
-// the state the shutdown timer exists for. Nor is an AirPlay or DLNA server
-// switched on but idle -- those hold the Wi-Fi radio (see wifi_in_use) without
-// holding the device awake, and counting them here would let one forgotten
+// the state the shutdown timer exists for. Nor is an AirPlay, DLNA or Wi-Fi
+// transfer server switched on but idle -- those hold the Wi-Fi radio (see
+// wifi_in_use) without holding the device awake, and counting them here would let one forgotten
 // toggle disable the automatic shutdown for good.
 //
 // A key pressed with the screen dark counts. Skipping tracks in a pocket is the
@@ -696,7 +696,9 @@ static bool player_is_busy(bool playing, uint32_t input_idle) {
 		   usb_storage_active() ||				   // the card exported over USB
 		   gearboy_running() ||					   // the emulator
 		   library_scan_running() ||			   // a scan, which is also writing to the card
-		   audiobookdb_scan_running() || wifitransfer_running() || dlna_running() || airplay_running() ||
+		   audiobookdb_scan_running() ||
+		   wifitransfer_busy() || // a file going over it, not a switch left on
+		   dlna_running() || airplay_running() ||
 		   sonixlink_is_connected() || // a phone driving the player, not a switch left on
 		   qobuzcache_downloading_id() > 0 || tidalcache_downloading_id() > 0 || podcastcache_downloading_id() > 0 ||
 		   ota_busy(); // a firmware update being fetched

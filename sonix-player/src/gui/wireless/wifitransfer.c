@@ -6,7 +6,6 @@
 
 #include "lvgl/lvgl.h"
 
-#include "src/gui/shell/confirm.h"
 #include "src/gui/fonts/fonts.h"
 #include "src/gui/shell/gui.h"
 #include "src/gui/shell/icons.h"
@@ -46,27 +45,31 @@ lv_obj_t *wifitransfer_screen;
 // running before anything is switched off.
 #define WT_LINK_GRACE_TICKS 6
 
+// How long the browser has to have stopped writing to the card before the
+// library goes looking for what changed. A folder goes up one file after the
+// other with a moment between them; looking after every file would start a
+// run per file.
+#define WT_SETTLE_MS 5000
+
 static lv_obj_t *toggle;
 static lv_obj_t *status_label;
 static lv_obj_t *url_label;
 static lv_obj_t *addr_label;
 static lv_obj_t *warn1_label;
-static lv_obj_t *warn2_label;
 static lv_obj_t *wifi_row;
 static lv_timer_t *poll_timer;
 
 static int watchdog_ticks;
 
-// True from the moment the confirmation is accepted until the page is gone, so
-// the back guard does not ask a second time on the way out.
-static bool leaving;
+// The browser has written to the card and the library has not looked yet.
+static bool changes_pending;
+static uint32_t changes_at;
 
 // Keys taken verbatim from the stock firmware's own strings for this page
 // (/usr/resource/str/italy/wifi_song.ini), which are a better source than a
 // fresh translation.
 #define WT_HELP "wifitransfer_address_note"
 #define WT_WARN1 "wifitransfer_same_network_note"
-#define WT_WARN2 "wifitransfer_keep_open_note"
 #define WT_STOP_PLAY "wifitransfer_stops_playback"
 
 // ---------------------------------------------------------------------------
@@ -148,7 +151,6 @@ static void refresh(void) {
 		hide(url_label);
 		hide(addr_label);
 		hide(warn1_label);
-		hide(warn2_label);
 		hide(wifi_row);
 		return;
 	}
@@ -162,7 +164,6 @@ static void refresh(void) {
 		hide(url_label);
 		hide(addr_label);
 		hide(warn1_label);
-		hide(warn2_label);
 		show(wifi_row);
 		return;
 	}
@@ -175,7 +176,6 @@ static void refresh(void) {
 		hide(url_label);
 		hide(addr_label);
 		hide(warn1_label);
-		hide(warn2_label);
 		return;
 	}
 
@@ -187,7 +187,6 @@ static void refresh(void) {
 		hide(url_label);
 		hide(addr_label);
 		hide(warn1_label);
-		hide(warn2_label);
 		return;
 	}
 
@@ -215,10 +214,8 @@ static void refresh(void) {
 	}
 
 	set_text(warn1_label, tr(WT_WARN1));
-	set_text(warn2_label, tr(WT_WARN2));
 	show(url_label);
 	show(warn1_label);
-	show(warn2_label);
 }
 
 // ---------------------------------------------------------------------------
@@ -252,10 +249,47 @@ static void stop_playback_and_warn(void) {
 	gui_notify_popup(WT_STOP_PLAY);
 }
 
-// The browser may have changed the card while the server was up: deleted a
-// database, added music, taken some away. What changed is looked at the same
-// way as a card back from a computer.
+// The browser has changed the card: added music, taken some away, perhaps
+// deleted a database. The databases are checked for replacement, and the
+// library looks for the new and the missing files whether or not Detect
+// changes is on -- that setting is about cards that come back from elsewhere,
+// and these are files the player itself has just been handed.
+//
+// False when a scan is already running: that one may have walked past the new
+// files, so the look waits for it to finish.
+static bool card_changes_apply(void) {
+	if (library_scan_running()) {
+		return false;
+	}
+	changes_pending = false;
+	storage_card_files_recheck();
+	library_detect_changes_now(storage_sd_root());
+	return true;
+}
+
+// Noted on every poll while the server is up, acted on once the writing has
+// stopped for WT_SETTLE_MS and nothing is still arriving.
+static void card_changes_poll(void) {
+	if (wifitransfer_card_changed()) {
+		changes_pending = true;
+		changes_at = lv_tick_get();
+	}
+	if (changes_pending && lv_tick_elaps(changes_at) >= WT_SETTLE_MS && !wifitransfer_busy()) {
+		card_changes_apply();
+	}
+}
+
+// The server has gone down. What the browser wrote and the library has not
+// seen yet is looked at now; otherwise the card is treated like one back from
+// a computer.
 static void transfer_finished(void) {
+	if (wifitransfer_card_changed()) {
+		changes_pending = true;
+	}
+	if (changes_pending && card_changes_apply()) {
+		return;
+	}
+	changes_pending = false;
 	storage_card_files_recheck();
 	library_card_returned(storage_sd_root());
 }
@@ -317,44 +351,15 @@ static void toggle_changed_cb(lv_event_t *e) {
 }
 
 // ---------------------------------------------------------------------------
-// leaving
-// ---------------------------------------------------------------------------
 
-// Deferred by one turn of the event loop. Calling back_btn_cb() straight from
-// here runs it inside the confirmation dialog's own handler, and the screen
-// change is then undone as the dialog finishes closing over it, which makes
-// confirming a no-op.
-static void leave_async(void *user) {
-	(void)user;
-	back_btn_cb(NULL); // the guard lets it through now
-	leaving = false;
-}
-
-static void confirm_leave_cb(void *user) {
-	(void)user;
-
-	leaving = true;
-	lv_obj_remove_state(toggle, LV_STATE_CHECKED);
-	set_transfer(false);
-	lv_async_call(leave_async, NULL);
-}
-
-// The chevron, while the server is up. Leaving the page takes the server with
-// it, so an upload in progress dies: ask first.
-static bool back_guard(void) {
-	if (leaving || !switch_is_on()) {
-		return false;
-	}
-
-	confirm_show("wifitransfer_leave_transfer", "wifitransfer_off_confirm_note", "wifitransfer_turn_off",
-				 confirm_leave_cb, NULL);
-	return true;
-}
-
-// ---------------------------------------------------------------------------
-
+// Runs while the page is on screen, and also off it for as long as the server
+// is up: the link check and the watchdog below are what keep a server left
+// running in the background honest.
 static void poll_cb(lv_timer_t *timer) {
-	(void)timer;
+	if (lv_screen_active() != wifitransfer_screen && !switch_is_on()) {
+		lv_timer_pause(timer); // off the page with nothing to look after
+		return;
+	}
 
 	// Before the repaint, so the page answers on the same tick that decides.
 	bool was_up = wifi_link_is_up();
@@ -378,6 +383,8 @@ static void poll_cb(lv_timer_t *timer) {
 		return;
 	}
 
+	card_changes_poll();
+
 	if (++watchdog_ticks >= WT_WATCHDOG_TICKS) {
 		watchdog_ticks = 0;
 		wifitransfer_watchdog();
@@ -391,7 +398,6 @@ static bool start_on_load;
 static void screen_loaded_cb(lv_event_t *e) {
 	(void)e;
 
-	leaving = false;
 	watchdog_ticks = 0;
 
 	// Answered straight away on arrival rather than after the grace period. The
@@ -399,7 +405,11 @@ static void screen_loaded_cb(lv_event_t *e) {
 	// server; nothing is running when the page opens, so there is nothing to
 	// protect and every reason not to show a live-looking page for three
 	// seconds to someone with the Wi-Fi off.
-	link_missing_ticks = (wifi_is_connected() || wifi_has_address()) ? 0 : WT_LINK_GRACE_TICKS;
+	// A server already running in the background keeps the count it has: the
+	// poll has been watching the link all along.
+	if (!wifitransfer_get_enabled()) {
+		link_missing_ticks = (wifi_is_connected() || wifi_has_address()) ? 0 : WT_LINK_GRACE_TICKS;
+	}
 
 	// The switch says what the server is doing, not what it was doing last time
 	// this page was open: something else may have taken it down in between.
@@ -424,18 +434,13 @@ static void screen_loaded_cb(lv_event_t *e) {
 
 static void screen_unloaded_cb(lv_event_t *e) {
 	(void)e;
-	lv_timer_pause(poll_timer);
 
-	// Whatever route was taken off this page -- the confirmed chevron, a jump
-	// to the Wi-Fi settings, the player's own navigation -- the server does not
-	// outlive the page. An unauthenticated file server running as root is not
-	// something to leave behind by accident.
-	if (wifitransfer_get_enabled()) {
-		wifitransfer_set_enabled(false);
-		led_set_wifi_transfer(false);
-		transfer_finished();
+	// The server stays up when the page is left; the poll carries on in the
+	// background to take it down if the Wi-Fi goes, and to restart it if it
+	// dies. The status light and the control centre button show it is on.
+	if (!switch_is_on()) {
+		lv_timer_pause(poll_timer);
 	}
-	wifi_set_status_poll_slow(false);
 }
 
 void wifitransfer_page_open_started(void) {
@@ -518,15 +523,6 @@ void wifitransfer_page_init(gui_config_t *cfg) {
 	lv_obj_set_style_text_align(warn1_label, LV_TEXT_ALIGN_CENTER, 0);
 	lv_obj_set_style_pad_hor(warn1_label, 4, 0);
 
-	warn2_label = lv_label_create(container);
-	lv_obj_set_width(warn2_label, lv_pct(100));
-	lv_label_set_long_mode(warn2_label, LV_LABEL_LONG_WRAP);
-	lv_obj_add_style(warn2_label, &theme_style_text_dim, 0);
-	lv_obj_set_style_text_font(warn2_label, &font_ui_20, 0);
-	lv_obj_set_style_text_align(warn2_label, LV_TEXT_ALIGN_CENTER, 0);
-	lv_obj_set_style_pad_hor(warn2_label, 4, 0);
-	lv_obj_set_style_pad_top(warn2_label, 8, 0);
-
 	// The way out of the "no Wi-Fi" state, which is the only actionable thing
 	// this page ever offers besides its own switch.
 	wifi_row = settingsrow_add(container, "wi_fi_settings", NULL, wifi_row_cb, NULL);
@@ -538,11 +534,6 @@ void wifitransfer_page_init(gui_config_t *cfg) {
 
 	lv_obj_add_event_cb(wifitransfer_screen, screen_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
 	lv_obj_add_event_cb(wifitransfer_screen, screen_unloaded_cb, LV_EVENT_SCREEN_UNLOADED, NULL);
-
-	// Deliberately no swipe-back on this page: a page that is also the switch
-	// for a server should not be left by a gesture that can happen while
-	// scrolling. The chevron is the way out, and it asks first.
-	switcher_set_back_guard(wifitransfer_screen, back_guard);
 
 	theme_register_refresh(refresh_accent);
 

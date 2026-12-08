@@ -31,7 +31,7 @@ This is everything Sonix Player can do today, on both the **R1** and the **R3 Pr
 - **Albums with the same name stay apart** when they belong to different artists or folders.
 - **Split artists and genres** - a track with "A & B" or "A feat. B" shows up under both names. You choose the symbols that split them, and you can add names that must never be split.
 - **Join albums** - tracks of the same album in the same folder become one album, even if the artists are different.
-- **Detect changes** - new tracks are added by themselves when the player starts, when the microSD goes back in, after USB or after Wi-Fi transfer. It can also pick up tracks you retagged.
+- **Detect changes** - new tracks are added by themselves when the player starts, when the microSD goes back in, or after USB. Files uploaded with Wi-Fi transfer are always added, with this on or off. It can also pick up tracks you retagged.
 - **Alternative album view** - the album opens with its big cover on top, with title, artist, genre and year, and the tracks underneath.
 - **Tapping an artist, a genre or a year** can open its albums instead of its tracks.
 - **Show artist** under the title in the lists you choose.
@@ -167,7 +167,7 @@ This is everything Sonix Player can do today, on both the **R1** and the **R3 Pr
 - **Bluetooth receiver** - a phone or a computer connects to the player and plays through it, like a speaker. The codec and the quality of what comes in are shown.
 - **AirPlay** - play from an iPhone, iPad or Mac on the player.
 - **DLNA** - send music to the player from an app on your phone (needs a microSD card).
-- **Wi-Fi transfer** - open `sonix-transfer.local` (or the address on screen) in a browser on the same Wi-Fi to upload files and folders, download, rename, move and delete, and see hidden files. Music stops while it is on.
+- **Wi-Fi transfer** - open `sonix-transfer.local` (or the address on screen) in a browser on the same Wi-Fi to upload files and folders, download, rename, move and delete, and see hidden files. Music stops when it is turned on. It keeps running when you leave the page, until you turn it off there or in the Control centre (or the Wi-Fi goes). Uploaded music is added to the library a few seconds after the upload ends.
 - **SonixLink** - control the player from the SonixLink app on your phone, over Wi-Fi or Bluetooth: browse the library, the queue and the favourites, with covers.
 - **USB storage** - with the player on, connect it to a computer or a phone with the cable and the microSD shows up as a drive. With Detect changes on, the library picks up the new music when you unplug it.
 - **Shared music (AI Playlist Server)** - upload music files, folders or archives (zip, rar, 7z, tar, gz, bz2, xz) to your AI Playlist Server at `http://<server>:5050/library`, or with **Add Music...** in the server's settings. Every player connected to that server downloads the songs it doesn't already have into the `Shared Music` folder on the card, and adds them to the library. It checks every 15 minutes while Wi-Fi is on, or right away with **Check for new music now** (Settings > Music > AI Playlist Server). You can turn the automatic download off there.
