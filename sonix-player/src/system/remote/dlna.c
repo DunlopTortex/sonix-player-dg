@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "src/system/decode/growfile.h"
@@ -23,6 +24,7 @@
 #include "src/system/device/sysserver.h"
 #include "src/system/core/utils.h"
 #include "src/system/core/lang.h"
+#include "src/system/core/logging.h"
 
 // The two sockets, and which side listens on each. See dlna.h.
 #define STREAMER_SOCKET "/data/dmr_streamer"
@@ -1097,6 +1099,198 @@ static bool desired_on;
 static bool actual_on;
 static bool service_up;
 
+// ---------------------------------------------------------------------------
+// keeping an eye on dmrd
+// ---------------------------------------------------------------------------
+//
+// sys_server answers "OK" once dmrd has written dlna_success_init, and that is
+// all it knows. A dmrd that dies a moment later leaves a switch that says on
+// and a renderer no phone can find. That is what the R1 did while the image
+// carried pupnp 1.6.25 in place of the stock 1.6.21 dmrd was built against;
+// the stock library is back, and this is how to tell if that was the reason.
+//
+// So after a start this looks for the process: it puts in the log what
+// /data/dlna_result.txt says and whether dmrd is still there, and if it is
+// gone, starts it again itself. As a child of this process, with its output in
+// the log, its exit status says why it went (a signal, or a code). At most
+// WATCH_RELAUNCHES times per switch-on, so a dmrd that cannot run does not
+// become a loop; after that the page shows the start as failed.
+//
+// sys_server's TURN_OFF ends with a killall dmrd, which ends a dmrd started
+// here too; the watch sees the switch is off and lets it go.
+
+#define DLNA_RESULT_PATH "/data/dlna_result.txt"
+#define DMRD_COMM "dmrd"
+#define WATCH_FIRST_MS 6000
+#define WATCH_EVERY_MS 5000
+#define WATCH_RETRY_MS 2000
+#define WATCH_RELAUNCHES 3
+
+// Bumped by every start and stop, so a watch from an earlier switch-on stops.
+static unsigned watch_generation; // under ctl_lock
+
+static bool watch_current(unsigned generation) {
+	pthread_mutex_lock(&ctl_lock);
+	bool current = service_up && watch_generation == generation;
+	pthread_mutex_unlock(&ctl_lock);
+	return current;
+}
+
+// Sleeps, a quarter of a second at a time; false as soon as the watch is over.
+static bool watch_sleep(unsigned generation, int ms) {
+	for (int waited = 0; waited < ms; waited += 250) {
+		if (!watch_current(generation)) {
+			return false;
+		}
+		usleep(250 * 1000);
+	}
+	return watch_current(generation);
+}
+
+// The pid of a running dmrd, or 0.
+static pid_t dmrd_pid(void) {
+	DIR *proc = opendir("/proc");
+	if (!proc) {
+		return 0;
+	}
+
+	pid_t found = 0;
+	struct dirent *de;
+	while (!found && (de = readdir(proc)) != NULL) {
+		if (de->d_name[0] < '0' || de->d_name[0] > '9') {
+			continue; // not a pid
+		}
+
+		char path[320];
+		snprintf(path, sizeof(path), "/proc/%s/comm", de->d_name);
+		FILE *f = fopen(path, "r");
+		if (!f) {
+			continue;
+		}
+		char comm[64] = "";
+		if (fgets(comm, sizeof(comm), f)) {
+			comm[strcspn(comm, "\r\n")] = '\0';
+			if (strcmp(comm, DMRD_COMM) == 0) {
+				found = (pid_t)atoi(de->d_name);
+			}
+		}
+		fclose(f);
+	}
+	closedir(proc);
+	return found;
+}
+
+// What dmrd last wrote about its start: dlna_success_init or dlna_fail_init.
+static void log_result_file(void) {
+	char *text = read_file_content(DLNA_RESULT_PATH);
+	if (!text) {
+		printf("dlna: %s: %s\n", DLNA_RESULT_PATH, strerror(errno));
+		return;
+	}
+	text[strcspn(text, "\r\n")] = '\0';
+	printf("dlna: %s says \"%s\"\n", DLNA_RESULT_PATH, text);
+	free(text);
+}
+
+// Starts dmrd as sys_server does (`dmrd -f "<name>"`, without the shell) and
+// waits for it, saying in the log how it ended. Returns once it has.
+static void relaunch_dmrd(unsigned generation, int attempt, const char *name) {
+	pid_t pid = fork();
+	if (pid < 0) {
+		perror("dlna: fork");
+		return;
+	}
+	if (pid == 0) {
+		logging_child_stdio(); // its own output goes into the log
+		execl(DMRD_BIN, DMRD_COMM, "-f", name, (char *)NULL);
+		_exit(127);
+	}
+	printf("dlna: dmrd started again by the player (pid %d, try %d of %d)\n", (int)pid, attempt, WATCH_RELAUNCHES);
+
+	int status = 0;
+	while (waitpid(pid, &status, 0) < 0) {
+		if (errno != EINTR) {
+			perror("dlna: waitpid");
+			return;
+		}
+	}
+
+	const char *why = watch_current(generation) ? "" : " (DLNA was turned off)";
+	if (WIFSIGNALED(status)) {
+		int sig = WTERMSIG(status);
+		printf("dlna: dmrd (pid %d) was killed by signal %d (%s)%s%s\n", (int)pid, sig, strsignal(sig),
+			   WCOREDUMP(status) ? ", core dumped" : "", why);
+	} else if (WIFEXITED(status)) {
+		int code = WEXITSTATUS(status);
+		printf("dlna: dmrd (pid %d) exited with code %d%s%s\n", (int)pid, code,
+			   code == 127 ? " (it could not be run)" : "", why);
+	}
+	log_result_file();
+}
+
+static void *watch_worker(void *arg) {
+	unsigned generation = (unsigned)(uintptr_t)arg;
+	thread_be_background("dlna watch");
+
+	// Copied now: the child must not call into stdio after fork().
+	char name[96];
+	snprintf(name, sizeof(name), "%s", dlna_name());
+
+	if (!watch_sleep(generation, WATCH_FIRST_MS)) {
+		return NULL;
+	}
+	log_result_file();
+
+	pid_t pid = dmrd_pid();
+	if (pid > 0) {
+		printf("dlna: dmrd is running (pid %d)\n", (int)pid);
+	} else {
+		printf("dlna: dmrd is not running %d s after sys_server started it\n", WATCH_FIRST_MS / 1000);
+	}
+
+	int relaunches = 0;
+	for (;;) {
+		// sys_server's dmrd is not this process's child, so it can only be
+		// looked for now and then.
+		while (pid > 0) {
+			if (!watch_sleep(generation, WATCH_EVERY_MS)) {
+				return NULL;
+			}
+			pid_t now = dmrd_pid();
+			if (now <= 0) {
+				printf("dlna: dmrd (pid %d) is gone\n", (int)pid);
+				log_result_file();
+			}
+			pid = now;
+		}
+
+		if (relaunches == WATCH_RELAUNCHES) {
+			printf("dlna: dmrd does not stay up after %d tries; the renderer cannot be found\n", WATCH_RELAUNCHES);
+			set_error(tr("dlna_start_failed"));
+			return NULL;
+		}
+		relaunches++;
+		relaunch_dmrd(generation, relaunches, name);
+		if (!watch_sleep(generation, WATCH_RETRY_MS)) {
+			return NULL;
+		}
+		pid = dmrd_pid(); // started meanwhile by someone else (sys_server), or 0
+	}
+}
+
+static void watch_start(void) {
+	pthread_mutex_lock(&ctl_lock);
+	unsigned generation = ++watch_generation;
+	pthread_mutex_unlock(&ctl_lock);
+
+	pthread_t t;
+	if (pthread_create(&t, NULL, watch_worker, (void *)(uintptr_t)generation) == 0) {
+		pthread_detach(t);
+	} else {
+		fprintf(stderr, "dlna: no watch thread; a dmrd that dies goes unnoticed\n");
+	}
+}
+
 static void service_start(void) {
 	server_stopping = false;
 	queue_clear();
@@ -1144,11 +1338,14 @@ static void service_start(void) {
 	pthread_mutex_lock(&ctl_lock);
 	service_up = true;
 	pthread_mutex_unlock(&ctl_lock);
+
+	watch_start();
 }
 
 static void service_stop(void) {
 	pthread_mutex_lock(&ctl_lock);
 	bool up = service_up;
+	watch_generation++; // the watch lets dmrd go
 	pthread_mutex_unlock(&ctl_lock);
 
 	if (up) {
