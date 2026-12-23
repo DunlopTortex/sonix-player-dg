@@ -4414,6 +4414,17 @@ void audio_stop(void) {
 	playback_wake();
 }
 
+void audio_unload(void) {
+	pthread_mutex_lock(&audio_mutex);
+	if (playback_status == AUDIO_STATUS_STOPPED) {
+		current_filepath[0] = '\0';
+		progress_current_secs = 0.0;
+		progress_floor_secs = -1.0;
+		progress_total_secs = 0.0;
+	}
+	pthread_mutex_unlock(&audio_mutex);
+}
+
 audio_status_t audio_get_status(void) {
 	pthread_mutex_lock(&audio_mutex);
 	audio_status_t status = playback_status;

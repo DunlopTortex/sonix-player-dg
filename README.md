@@ -464,6 +464,10 @@ the overlay - any other file need to be in the respective folder mirroring the r
 
 ### Flashing
 
+To check an image, or the copy on the card, before installing it:
+`python scripts/check_firmware.py r1.upt`. It reads the file the way the
+recovery system does and says whether any part is damaged.
+
 1. Copy the image for your player to the **root of the microSD card**:
    `r3proii.upt` for the R3 Pro II, `r1.upt` for the R1. Never the other one.
 2. Insert the SD card into the player.

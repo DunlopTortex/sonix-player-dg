@@ -32,6 +32,8 @@
 #include "src/system/library/playlists.h"
 #include "src/system/playback/playlist.h"
 #include "src/system/remote/sonixlink.h"
+#include "src/gui/settings/fwupdate.h"
+#include "src/system/remote/streamdrop.h"
 #include "src/system/net/wifi.h"
 
 lv_obj_t *sonixlink_screen;
@@ -431,6 +433,109 @@ static void apply_selection(const sonixlink_command_t *cmd) {
 
 static void apply_queue_edit(const sonixlink_command_t *cmd);
 
+// ---------------------------------------------------------------------------
+// files streamed from the app (streamdrop.h)
+// ---------------------------------------------------------------------------
+
+static void play_stream(const sonixlink_command_t *cmd) {
+	const char **paths = cmd->paths && cmd->path_count > 0 ? malloc((size_t)cmd->path_count * sizeof(*paths)) : NULL;
+	if (!paths) {
+		return;
+	}
+	const char *at = cmd->paths;
+	for (int i = 0; i < cmd->path_count; i++) {
+		paths[i] = at;
+		at += strlen(at) + 1;
+	}
+	streamdrop_set_playing(cmd->value);
+	device_state_play_list(paths, cmd->path_count, 0);
+	free(paths);
+	player_refresh_now_playing();
+	// Asked for from the phone: the player coming up is what says it worked.
+	if (!player_sheet_is_open()) {
+		player_sheet_open(true);
+	}
+}
+
+// Whether the queue still holds a streamed file. Looked at again only when the
+// queue has changed. One that is a library list never does, and reading it
+// would be a database query per entry.
+static bool queue_has_stream(void) {
+	static unsigned seen_revision;
+	static bool seen, answer;
+	unsigned revision = playlist_revision();
+	if (seen && revision == seen_revision) {
+		return answer;
+	}
+	seen = true;
+	seen_revision = revision;
+	answer = false;
+	for (int i = 0, n = playlist_is_library_backed() ? 0 : playlist_count(); i < n && !answer; i++) {
+		char path[512];
+		answer = playlist_path_at(i, path, sizeof(path)) && streamdrop_owns(path);
+	}
+	return answer;
+}
+
+// Takes the streamed files out of a queue that is stopped on something else.
+static void drop_stream_from_queue(void) {
+	int count = playlist_count(), n = 0;
+	int *indices = malloc((size_t)(count > 0 ? count : 1) * sizeof(*indices));
+	for (int i = 0; indices && i < count; i++) {
+		char path[512];
+		if (playlist_path_at(i, path, sizeof(path)) && streamdrop_owns(path)) {
+			indices[n++] = i;
+		}
+	}
+	if (n > 0 && playlist_remove(indices, n)) {
+		device_state_queue_changed();
+	}
+	free(indices);
+}
+
+// How long playback has to have been stopped before the files count as heard.
+// Between two tracks it is stopped for a moment too.
+#define STREAM_STOPPED_MS 3000
+
+// The files are needed for as long as the queue can come back to them: paused,
+// or on another track of the same queue. They are not once the queue is
+// something else, or has played to its end.
+static void stream_watch(void) {
+	static uint32_t stopped_since;
+	if (!streamdrop_is_playing()) {
+		stopped_since = 0;
+		return;
+	}
+	const char *file = NULL;
+	device_state_loaded_metadata(&file);
+	bool loaded = streamdrop_owns(file);
+	if (!loaded && !queue_has_stream()) {
+		stopped_since = 0;
+		streamdrop_set_playing(NULL);
+		return;
+	}
+	if (audio_get_status() != AUDIO_STATUS_STOPPED) {
+		stopped_since = 0;
+		return;
+	}
+	uint32_t now = lv_tick_get();
+	if (stopped_since == 0) {
+		stopped_since = now ? now : 1;
+		return;
+	}
+	if (now - stopped_since < STREAM_STOPPED_MS) {
+		return;
+	}
+	stopped_since = 0;
+	if (loaded) {
+		device_state_unload();
+	} else {
+		drop_stream_from_queue();
+	}
+	streamdrop_set_playing(NULL);
+	player_refresh_now_playing();
+}
+
 static void apply_command(const sonixlink_command_t *cmd) {
 	switch (cmd->kind) {
 	case SONIXLINK_CMD_PLAY:
@@ -577,7 +682,8 @@ static void apply_command(const sonixlink_command_t *cmd) {
 		}
 		break;
 	case SONIXLINK_CMD_FAVOURITE: {
-		if (!cmd->path[0]) {
+		// A streamed file is gone when it has been played: nothing to star.
+		if (!cmd->path[0] || streamdrop_owns(cmd->path)) {
 			break;
 		}
 		bool starred = library_fav_contains(cmd->path);
@@ -620,6 +726,12 @@ static void apply_command(const sonixlink_command_t *cmd) {
 	case SONIXLINK_CMD_HISTORY_PLAY:
 	case SONIXLINK_CMD_HISTORY_INSERT:
 		apply_queue_edit(cmd);
+		break;
+	case SONIXLINK_CMD_STREAM_PLAY:
+		play_stream(cmd);
+		break;
+	case SONIXLINK_CMD_FIRMWARE_OFFER:
+		fwupdate_offer();
 		break;
 	case SONIXLINK_CMD_NONE:
 	default:
@@ -783,6 +895,9 @@ static void auto_off_check(void) {
 
 static void pump_cb(lv_timer_t *timer) {
 	lv_timer_set_period(timer, pump_period());
+	// Whatever the switch says: files streamed before it went off are played,
+	// and deleted, all the same.
+	stream_watch();
 	if (!sonixlink_get_enabled()) {
 		return;
 	}

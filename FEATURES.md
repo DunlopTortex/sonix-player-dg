@@ -168,7 +168,7 @@ This is everything Sonix Player can do today, on both the **R1** and the **R3 Pr
 - **AirPlay** - play from an iPhone, iPad or Mac on the player.
 - **DLNA** - send music to the player from an app on your phone (needs a microSD card). While it is on, Wi-Fi power saving is off, so phones can find the player; it goes back on with DLNA.
 - **Wi-Fi transfer** - open `sonix-transfer.local` (or the address on screen) in a browser on the same Wi-Fi to upload files and folders, download, rename, move and delete, and see hidden files. Music stops when it is turned on. It keeps running when you leave the page, until you turn it off there or in the Control centre (or the Wi-Fi goes). Uploaded music is added to the library a few seconds after the upload ends.
-- **SonixLink** - control the player from the SonixLink app on your phone, over Wi-Fi or Bluetooth: browse the library, the queue and the favourites, with covers.
+- **SonixLink** - control the player from the SonixLink app on your phone, over Wi-Fi or Bluetooth: browse the library, the queue and the favourites, with covers. It can also **stream** files from the phone: they are copied to a temporary folder on the card, play once all of them have arrived, and are deleted when the queue has finished or moved on to something else.
 - **USB storage** - with the player on, connect it to a computer or a phone with the cable and the microSD shows up as a drive. With Detect changes on, the library picks up the new music when you unplug it.
 - **Shared music (AI Playlist Server)** - upload music files, folders or archives (zip, rar, 7z, tar, gz, bz2, xz) to your AI Playlist Server at `http://<server>:5050/library`, or with **Add Music...** in the server's settings. Every player connected to that server downloads the songs it doesn't already have into the `Shared Music` folder on the card, and adds them to the library. It checks every 15 minutes while Wi-Fi is on, or right away with **Check for new music now** (Settings > Music > AI Playlist Server). You can turn the automatic download off there.
 
@@ -211,7 +211,7 @@ This is everything Sonix Player can do today, on both the **R1** and the **R3 Pr
 
 - **Date and time** - automatic over Wi-Fi (the time zone is found by itself) or set by hand, with 24-hour or AM/PM clock and daylight saving time.
 - **Languages** - English, Italiano, Deutsch, Español, Français, Nederlands, Norsk, Polski, Português BR, Čeština, Russian, Українська, Chinese and Japanese. Titles in Korean, Thai and Arabic are shown too.
-- **Firmware update** - over the internet with the full list of changes, or from a `.upt` file on the card.
+- **Firmware update** - over the internet with the full list of changes, from a `.upt` file on the card, or from one sent by the SonixLink app over Wi-Fi. A file from the app is checked first, and is installed only after you tap Update on the player.
 - **About** - device, serial number, card space and version.
 - **Factory reset** - settings, Wi-Fi networks and Bluetooth devices are erased. The music on the card is not touched.
 - **Developer options** - tap "Build number" five times in About: ADB, log to the microSD, database log, Bluetooth log, and running processes and memory.

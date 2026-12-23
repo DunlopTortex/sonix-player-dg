@@ -132,6 +132,10 @@ void audio_resume();
 
 void audio_stop();
 
+// Forgets the file that was playing, so that nothing starts it again: for one
+// about to be deleted. Does nothing unless playback is stopped.
+void audio_unload(void);
+
 audio_status_t audio_get_status(void);
 
 // Returns true exactly once if the current track reached its end on its own

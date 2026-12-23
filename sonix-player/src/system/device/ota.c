@@ -367,27 +367,6 @@ bool ota_check_start(void) {
 // the download
 // ---------------------------------------------------------------------------
 
-// Removes every "<stem>.upt" on the card, whatever its case: on exFAT two
-// spellings can sit side by side, and the recovery kernel would take either.
-static void remove_old_files(const char *root) {
-	char wanted[80];
-	snprintf(wanted, sizeof(wanted), "%s.upt", stem);
-
-	DIR *dir = opendir(root);
-	if (!dir) {
-		return;
-	}
-	struct dirent *de;
-	while ((de = readdir(dir)) != NULL) {
-		if (strcasecmp(de->d_name, wanted) == 0) {
-			char path[600];
-			snprintf(path, sizeof(path), "%s/%s", root, de->d_name);
-			unlink(path);
-		}
-	}
-	closedir(dir);
-}
-
 static ota_result_t do_download(void) {
 	// Not just the path: while the card is shared with a computer the bare
 	// mount point is on the internal storage, and the download would land there.
@@ -491,7 +470,7 @@ static ota_result_t do_download(void) {
 		return r;
 	}
 
-	remove_old_files(root);
+	firmware_update_files_remove(root, stem);
 	if (rename(part_path, final_path) != 0) {
 		printf("ota: cannot rename %s\n", part_path);
 		unlink(part_path);

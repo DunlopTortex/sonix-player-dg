@@ -23,6 +23,7 @@
 #include "src/system/device/clock.h"
 #include "src/system/playback/device_state.h"
 #include "src/system/remote/dlna.h"
+#include "src/system/remote/streamdrop.h"
 #include "src/system/remote/sonixlink.h"
 #include "src/system/streaming/qobuzcache.h"
 #include "src/system/streaming/podcastcache.h"
@@ -1040,6 +1041,7 @@ void power_shutdown(void) {
 	tidalcache_clear_on_exit();
 	podcastcache_clear_on_exit();
 	dlna_clear_on_exit();
+	streamdrop_clear_on_exit();
 
 	// Dark the panel first: `poweroff` goes through init's shutdown hooks,
 	// which it must -- the raw syscall with USB attached leaves the PMIC to

@@ -16,6 +16,7 @@
 #include "src/system/streaming/podcastcache.h"
 #include "src/system/streaming/tidalcache.h"
 #include "src/system/remote/dlna.h"
+#include "src/system/remote/streamdrop.h"
 #include "src/system/device/power.h"
 #include "src/system/device/sysinfo.h"
 #include "src/system/device/system.h"
@@ -54,6 +55,25 @@ static bool find_in_dir(const char *root, const char *stem, char *out, size_t ou
 		out[0] = '\0';
 	}
 	return found;
+}
+
+void firmware_update_files_remove(const char *root, const char *stem) {
+	char wanted[80];
+	snprintf(wanted, sizeof(wanted), "%s.upt", stem);
+
+	DIR *dir = opendir(root);
+	if (!dir) {
+		return;
+	}
+	struct dirent *de;
+	while ((de = readdir(dir)) != NULL) {
+		if (strcasecmp(de->d_name, wanted) == 0) {
+			char path[600];
+			snprintf(path, sizeof(path), "%s/%s", root, de->d_name);
+			unlink(path);
+		}
+	}
+	closedir(dir);
 }
 
 const char *firmware_update_stem(void) {
@@ -122,6 +142,7 @@ void firmware_update_start(void) {
 	tidalcache_clear_on_exit();
 	podcastcache_clear_on_exit();
 	dlna_clear_on_exit();
+	streamdrop_clear_on_exit();
 
 	// The clock goes into the RTC on the way out, like every other exit path
 	// -- recovery reboots the device a second time when it is done, and the

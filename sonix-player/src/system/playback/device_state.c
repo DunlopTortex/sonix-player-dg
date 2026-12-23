@@ -14,6 +14,7 @@
 #include "src/system/playback/playhistory.h"
 #include "src/system/playback/playlist.h"
 #include "src/system/remote/dlna.h"
+#include "src/system/remote/streamdrop.h"
 #include "src/system/streaming/podcast.h"
 #include "src/system/streaming/podcastcache.h"
 #include "src/system/streaming/podcaststate.h"
@@ -143,7 +144,7 @@ static bool remember_enabled(void) { return config_get_int("player", "remember_t
 // position, and a streaming cache file will not exist at the next boot.
 static bool remember_worth_saving(const device_state_t *state) {
 	return !state->live && state->current_file[0] && !qobuzcache_owns(state->current_file) &&
-		   !tidalcache_owns(state->current_file);
+		   !tidalcache_owns(state->current_file) && !streamdrop_owns(state->current_file);
 }
 
 void device_state_remember_restored(const char *path, double position) {
@@ -399,8 +400,8 @@ static void queue_persist(void) {
 		// A streaming queue is not saved: the files are transient (the caches
 		// empty themselves) and the next boot would restore a queue of paths
 		// that no longer exist, mixed in with the user's own tracks. Both
-		// services, for the same reason.
-		if (qobuzcache_owns(path) || tidalcache_owns(path)) {
+		// services, and files streamed from the phone, for the same reason.
+		if (qobuzcache_owns(path) || tidalcache_owns(path) || streamdrop_owns(path)) {
 			from_stream = true;
 			break;
 		}
@@ -510,7 +511,7 @@ static void history_leave_for(const char *next, double position) {
 // pressed.
 static void note_started(bool restored) {
 	snprintf(started_file, sizeof(started_file), "%s", current_metadata_file);
-	bool kept_out = audiobook_is_playing() || podcastcache_is_episode(current_metadata_file) || dlna_owns_path(current_metadata_file);
+	bool kept_out = audiobook_is_playing() || podcastcache_is_episode(current_metadata_file) || dlna_owns_path(current_metadata_file) || streamdrop_owns(current_metadata_file);
 	playhistory_started(current_metadata_file, current_metadata.title, metadata_shown_artist(&current_metadata), kept_out, restored);
 }
 
@@ -1642,6 +1643,19 @@ void device_state_seek(double seconds) {
 }
 
 void device_state_stop(void) { audio_stop(); }
+
+void device_state_unload(void) {
+	scrub_cancel();
+	playhistory_left();
+	playlist_clear();
+	audio_unload();
+	current_metadata_file[0] = '\0';
+	started_file[0] = '\0';
+	interrupted_file[0] = '\0';
+	interrupted_pos = -1.0;
+	memset(&current_metadata, 0, sizeof(current_metadata));
+	audiobook_track_changed(NULL);
+}
 
 void device_state_set_volume(long volume) { set_volume(volume); }
 

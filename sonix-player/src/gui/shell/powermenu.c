@@ -21,6 +21,7 @@
 #include "src/system/streaming/podcastcache.h"
 #include "src/system/streaming/tidalcache.h"
 #include "src/system/remote/dlna.h"
+#include "src/system/remote/streamdrop.h"
 #include "src/system/streaming/radio.h"
 
 // ---------------------------------------------------------------------------
@@ -110,6 +111,7 @@ static void do_reboot(void) {
 	tidalcache_clear_on_exit();
 	podcastcache_clear_on_exit();
 	dlna_clear_on_exit();
+	streamdrop_clear_on_exit();
 	power_screen_off(); // same instant-feedback trick as the shutdown
 	storage_release_for_shutdown();
 	sync();
