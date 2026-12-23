@@ -825,12 +825,15 @@ static int pcm_forced_buffer_ms;
 // than one tick of the timer that advances the queue.
 #define GAPLESS_HOLD_MS 600
 
-// How long a file that is still downloading is waited on before it is declared
-// unreadable. Six seconds in half-second steps: long enough for a slow network
-// to deliver the header, short enough not to look like a freeze -- and the
-// wait gives up on the first command anyway. See play_decoded_file().
-#define DECODER_GROW_RETRIES 12
+// How a file that is still downloading is waited on before it is declared
+// unreadable: tried again every half second for as long as bytes keep
+// arriving, and given up on once nothing has arrived for DECODER_GROW_STALL_MS.
+// Usually the header is there within a second; but an MP4 with its index (moov)
+// after the audio cannot be opened until the whole file is in, and over the
+// R1's Wi-Fi a six-minute song takes longer than any fixed wait worth having.
+// The wait gives up on the first command anyway. See play_decoded_file().
 #define DECODER_GROW_RETRY_MS 500
+#define DECODER_GROW_STALL_MS 8000
 
 static bool gapless_enabled;
 
@@ -3185,9 +3188,13 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 	// FLAC header is not complete and decoder_open() refuses.
 	//
 	// So it waits: while the file grows, bytes are arriving and retrying is
-	// worthwhile. The wait gives up on any command (another track, a stop, a
-	// pause), so it blocks nothing.
-	for (int wait = 0; !dec && growfile_is_growing(filepath) && wait < DECODER_GROW_RETRIES; wait++) {
+	// worthwhile, however long the download takes (an MP4 with its index at
+	// the end opens only once it is all there), until nothing has arrived for
+	// DECODER_GROW_STALL_MS. The wait gives up on any command (another track,
+	// a stop, a pause), so it blocks nothing.
+	off_t grown_to = -1;
+	int stalled_ms = 0;
+	for (int wait = 0; !dec && growfile_is_growing(filepath) && stalled_ms < DECODER_GROW_STALL_MS; wait++) {
 		pthread_mutex_lock(&audio_mutex);
 		bool leave = audio_command != AUDIO_CMD_PLAY || play_request || stop_thread;
 		pthread_mutex_unlock(&audio_mutex);
@@ -3199,6 +3206,18 @@ static void play_decoded_file(const char *filepath, decode_format_t format) {
 					filepath);
 		}
 		usleep(DECODER_GROW_RETRY_MS * 1000);
+		struct stat st;
+		off_t size = stat(filepath, &st) == 0 ? st.st_size : grown_to;
+		if (size > grown_to) {
+			grown_to = size;
+			stalled_ms = 0;
+		} else {
+			stalled_ms += DECODER_GROW_RETRY_MS;
+		}
+		dec = decoder_open(filepath, format);
+	}
+	// The download may have finished just after the last try.
+	if (!dec && grown_to >= 0 && !growfile_is_growing(filepath)) {
 		dec = decoder_open(filepath, format);
 	}
 
