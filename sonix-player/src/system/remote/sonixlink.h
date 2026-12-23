@@ -31,6 +31,10 @@
 //     GET  /api/ping               the app's heartbeat: nothing but "still here"
 //     GET  /api/bye                the app has let go: the status bar forgets it
 //                                  at once rather than after PEER_ALIVE_MS
+//     POST /api/firmware/upload    a new firmware (fwupload.h); installing it is
+//                                  asked on the player
+//     POST /api/stream/...         files sent to be played once and deleted
+//                                  (streamdrop.h): begin, upload, play, cancel
 //     POST /api/command?do=...     play, pause, next, prev, seek, volume, mode,
 //                                  favourite, scan, and the queue page's own:
 //                                  queue_remove (indices in the body),
@@ -168,6 +172,13 @@ typedef enum {
 	SONIXLINK_CMD_QUEUE_MOVE,
 	SONIXLINK_CMD_HISTORY_PLAY,
 	SONIXLINK_CMD_HISTORY_INSERT,
+
+	// Files the app has just sent, in `paths`, to be played as a queue of their
+	// own. `value` is their session (streamdrop.h).
+	SONIXLINK_CMD_STREAM_PLAY,
+
+	// A firmware file from the app is on the card: ask whether to install it.
+	SONIXLINK_CMD_FIRMWARE_OFFER,
 } sonixlink_command_kind_t;
 
 // The three rows of the circle-play menu.

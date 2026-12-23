@@ -36,6 +36,7 @@
 #include "src/system/playback/device_state.h"
 #include "src/system/remote/airplay.h"
 #include "src/system/remote/dlna.h"
+#include "src/system/remote/streamdrop.h"
 #include "src/system/bluetooth/btreceiver.h"
 #include "src/system/core/config.h"
 #include "src/system/core/lang.h"
@@ -1229,6 +1230,7 @@ static bool playing_local_file(const device_state_t *state) {
 	}
 	const char *f = state->current_file;
 	return !qobuzcache_owns(f) && !tidalcache_owns(f) && !podcastcache_is_episode(f) && !dlna_owns_path(f) &&
+		   !streamdrop_owns(f) &&
 		   !dlna_owns_playback();
 }
 

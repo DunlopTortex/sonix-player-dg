@@ -1,5 +1,8 @@
 #include "sonixlink.h"
 #include "sonixlink_bt.h"
+#include "streamdrop.h"
+#include "src/system/device/firmware.h"
+#include "src/system/device/fwupload.h"
 
 #include "src/system/core/respath.h"
 
@@ -553,6 +556,16 @@ typedef struct {
 	// and as much of it as has arrived.
 	size_t body_want;
 	buf_t body;
+
+	// A file being sent to the player: its body goes to the card as it
+	// arrives. `upload_left` is what is still to come. When the file cannot be
+	// written the rest is read and thrown away, so that the refusal in
+	// `upload_status` reaches an app that is still sending.
+	streamdrop_file_t *upload;
+	fwupload_t *firmware; // the same, for a firmware file
+	long long upload_left;
+	const char *upload_status;
+	const char *upload_message;
 } client_t;
 
 static client_t clients[MAX_CLIENTS];
@@ -571,6 +584,12 @@ static void client_close(client_t *c) {
 	}
 	if (c->file) {
 		fclose(c->file);
+	}
+	if (c->upload) {
+		streamdrop_abort(c->upload); // cut short: nothing to play in it
+	}
+	if (c->firmware) {
+		fwupload_abort(c->firmware);
 	}
 	buf_free(&c->out);
 	buf_free(&c->body);
@@ -894,6 +913,14 @@ static void route_info(client_t *c) {
 	buf_json_field(&j, "firmware", sysinfo_os_version(), true);
 	buf_json_field(&j, "serial", sysinfo_serial_number(), true);
 	buf_fmt(&j, "\"api\":1,\"port\":%d,", SONIXLINK_PORT);
+	// Files can be sent to be played once (/api/stream/...). An app that does
+	// not find this knows the player is too old for it.
+	buf_str(&j, "\"stream\":1,");
+	// The name a firmware file has to have to be sent here.
+	const char *stem = firmware_update_stem();
+	if (stem) {
+		buf_fmt(&j, "\"firmware_file\":\"%s.upt\",", stem);
+	}
 	buf_fmt(&j, "\"tracks\":%u,", s.track_count);
 	buf_fmt(&j, "\"scanning\":%s,", s.scanning ? "true" : "false");
 	buf_sort_field(&j, &s);
@@ -2392,6 +2419,206 @@ static void route_root(client_t *c) {
 // The request
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// /api/stream: files sent by the app to be played once (streamdrop.h)
+//
+//     POST /api/stream/begin?session=S&bytes=N         room for it, or not
+//     POST /api/stream/upload?session=S&index=I&name=F the file is the body
+//     POST /api/stream/play?session=S                  it is all here: play it
+//     POST /api/stream/cancel?session=S                never mind
+// ---------------------------------------------------------------------------
+
+#define STREAM_UPLOAD_TARGET "/api/stream/upload"
+// POST /api/firmware/upload?name=r1.upt&sha256=HEX with the file as the body.
+// Answers once the file is checked and in place; the player then asks, on its
+// own screen, whether to install it.
+#define FIRMWARE_UPLOAD_TARGET "/api/firmware/upload"
+
+static const char *stream_status(streamdrop_result_t why, const char **message) {
+	switch (why) {
+	case STREAMDROP_OK:
+		*message = "ok";
+		return "200 OK";
+	case STREAMDROP_BUSY:
+		*message = "another stream is being sent to this player";
+		return "409 Conflict";
+	case STREAMDROP_NO_CARD:
+		*message = "no microSD card that can be written to";
+		return "409 Conflict";
+	case STREAMDROP_FULL:
+		*message = "not enough free space on the microSD card";
+		return "507 Insufficient Storage";
+	case STREAMDROP_IO_ERROR:
+		*message = "the microSD card could not be written to";
+		return "500 Internal Server Error";
+	case STREAMDROP_BAD_REQUEST:
+	default:
+		*message = "not a file or a session this player can stream";
+		return "400 Bad Request";
+	}
+}
+
+static const char *firmware_status(fwupload_result_t why, const char **message) {
+	switch (why) {
+	case FWUPLOAD_OK:
+		*message = "ok";
+		return "200 OK";
+	case FWUPLOAD_WRONG_FILE:
+		*message = "not a firmware file for this player";
+		return "400 Bad Request";
+	case FWUPLOAD_CORRUPT:
+		*message = "the file does not match its SHA-256";
+		return "422 Unprocessable Content";
+	case FWUPLOAD_BUSY:
+		*message = "another firmware update is under way";
+		return "409 Conflict";
+	case FWUPLOAD_NO_CARD:
+		*message = "no microSD card that can be written to";
+		return "409 Conflict";
+	case FWUPLOAD_FULL:
+		*message = "not enough free space on the microSD card";
+		return "507 Insufficient Storage";
+	case FWUPLOAD_IO_ERROR:
+	default:
+		*message = "the microSD card could not be written to";
+		return "500 Internal Server Error";
+	}
+}
+
+static void route_stream(client_t *c, const char *action, const char *query) {
+	char session[STREAMDROP_SESSION_MAX + 1] = "";
+	query_value(query, "session", session, sizeof(session));
+
+	if (strcmp(action, "begin") == 0) {
+		char bytes[32] = "";
+		query_value(query, "bytes", bytes, sizeof(bytes));
+		const char *message;
+		const char *status = stream_status(streamdrop_begin(session, strtoull(bytes, NULL, 10)), &message);
+		reply_status(c, status, message);
+	} else if (strcmp(action, "play") == 0) {
+		char *paths = NULL;
+		int count = streamdrop_collect(session, &paths);
+		if (count == 0) {
+			reply_status(c, "404 Not Found", "nothing to play in this session");
+			return;
+		}
+		push_command_paths(SONIXLINK_CMD_STREAM_PLAY, 0, paths, count, session);
+		reply_status(c, "200 OK", "ok");
+	} else if (strcmp(action, "cancel") == 0) {
+		streamdrop_cancel(session);
+		reply_status(c, "200 OK", "ok");
+	} else if (strcmp(action, "upload") == 0) {
+		reply_status(c, "400 Bad Request", "an empty file"); // the others never get here
+	} else {
+		reply_status(c, "404 Not Found", "no such thing");
+	}
+}
+
+// Whether the request in the buffer is a file being sent, and so one whose body
+// must not be gathered in memory.
+static bool is_stream_upload(const client_t *c) {
+	static const char prefix[] = "POST " STREAM_UPLOAD_TARGET "?";
+	return strncmp(c->request, prefix, sizeof(prefix) - 1) == 0;
+}
+
+static bool is_firmware_upload(const client_t *c) {
+	static const char prefix[] = "POST " FIRMWARE_UPLOAD_TARGET "?";
+	return strncmp(c->request, prefix, sizeof(prefix) - 1) == 0;
+}
+
+static void upload_take(client_t *c, const char *data, size_t len) {
+	c->upload_left -= (long long)len;
+	if (c->upload && !streamdrop_write(c->upload, data, len)) {
+		bool full = errno == ENOSPC;
+		streamdrop_abort(c->upload);
+		c->upload = NULL;
+		c->upload_status = stream_status(full ? STREAMDROP_FULL : STREAMDROP_IO_ERROR, &c->upload_message);
+	}
+	if (c->firmware && !fwupload_write(c->firmware, data, len)) {
+		bool full = errno == ENOSPC;
+		fwupload_abort(c->firmware);
+		c->firmware = NULL;
+		c->upload_status = firmware_status(full ? FWUPLOAD_FULL : FWUPLOAD_IO_ERROR, &c->upload_message);
+	}
+}
+
+static void upload_end(client_t *c) {
+	if (c->upload) {
+		streamdrop_file_t *file = c->upload;
+		c->upload = NULL;
+		c->upload_status = stream_status(streamdrop_finish(file) ? STREAMDROP_OK : STREAMDROP_IO_ERROR,
+										 &c->upload_message);
+	}
+	if (c->firmware) {
+		fwupload_t *firmware = c->firmware;
+		c->firmware = NULL;
+		fwupload_result_t why = fwupload_finish(firmware);
+		c->upload_status = firmware_status(why, &c->upload_message);
+		if (why == FWUPLOAD_OK) {
+			push_command(SONIXLINK_CMD_FIRMWARE_OFFER, 0);
+		}
+	}
+	c->upload_left = 0;
+	reply_status(c, c->upload_status, c->upload_message);
+	c->upload_status = NULL;
+}
+
+// The headers are in, with `already` bytes of the file behind them.
+static void upload_start(client_t *c, long long length, const char *data, size_t already) {
+	char line[REQUEST_MAX];
+	snprintf(line, sizeof(line), "%s", strchr(c->request, '?') + 1);
+	line[strcspn(line, " \r\n")] = '\0';
+
+	char name[1024] = "";
+	query_value(line, "name", name, sizeof(name));
+
+	c->upload_left = length;
+	if (is_firmware_upload(c)) {
+		char sha256[80] = "";
+		query_value(line, "sha256", sha256, sizeof(sha256));
+		fwupload_result_t why = fwupload_open(name, (uint64_t)length, sha256, &c->firmware);
+		c->upload_status = firmware_status(why, &c->upload_message);
+	} else {
+		char session[STREAMDROP_SESSION_MAX + 1] = "", index[16] = "";
+		query_value(line, "session", session, sizeof(session));
+		query_value(line, "index", index, sizeof(index));
+		streamdrop_result_t why = streamdrop_open(session, index[0] ? atoi(index) : -1, name, &c->upload);
+		c->upload_status = stream_status(why, &c->upload_message);
+	}
+	if ((long long)already > length) {
+		already = (size_t)length;
+	}
+	upload_take(c, data, already);
+	if (c->upload_left == 0) {
+		upload_end(c);
+	}
+}
+
+// One pass takes a bounded amount, so the app's other requests are still
+// answered while a file is on its way.
+#define UPLOAD_CHUNK 16384
+#define UPLOAD_CHUNKS_A_PASS 8
+
+static void upload_read(client_t *c) {
+	static char chunk[UPLOAD_CHUNK]; // only ever this one thread
+	for (int i = 0; i < UPLOAD_CHUNKS_A_PASS && c->upload_left > 0; i++) {
+		size_t want = c->upload_left < (long long)sizeof(chunk) ? (size_t)c->upload_left : sizeof(chunk);
+		ssize_t n = recv(c->fd, chunk, want, MSG_DONTWAIT);
+		if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
+			return;
+		}
+		if (n <= 0) {
+			client_close(c);
+			return;
+		}
+		upload_take(c, chunk, (size_t)n);
+		c->opened_ms = now_ms(); // still arriving: not a stalled connection
+	}
+	if (c->upload_left == 0) {
+		upload_end(c);
+	}
+}
+
 static void serve_request(client_t *c) {
 	// "METHOD /path?query HTTP/1.1". The method is not looked at: nothing here
 	// is destructive enough to need protecting from a browser, and every
@@ -2459,6 +2686,8 @@ static void serve_request(client_t *c) {
 		route_playlists(c);
 	} else if (strcmp(target, "/api/playlist") == 0) {
 		route_playlist(c, query);
+	} else if (strncmp(target, "/api/stream/", 12) == 0) {
+		route_stream(c, target + 12, query);
 	} else if (strcmp(target, "/") == 0 || strcmp(target, "/index.html") == 0) {
 		route_root(c);
 	} else {
@@ -2532,7 +2761,7 @@ static void accept_client(int listener) {
 // Reads until the blank line that ends the headers, then answers. A request
 // bigger than the buffer is refused rather than grown into.
 // The Content-Length a request's headers declare, 0 when they declare none.
-static long request_content_length(const char *request, size_t head_len) {
+static long long request_content_length(const char *request, size_t head_len) {
 	const char *at = request;
 	const char *end = request + head_len;
 	while (at < end) {
@@ -2541,7 +2770,7 @@ static long request_content_length(const char *request, size_t head_len) {
 			break;
 		}
 		if ((size_t)(eol - at) > 15 && strncasecmp(at, "Content-Length:", 15) == 0) {
-			return strtol(at + 15, NULL, 10);
+			return strtoll(at + 15, NULL, 10);
 		}
 		at = eol + 1;
 	}
@@ -2552,6 +2781,11 @@ static long request_content_length(const char *request, size_t head_len) {
 #define BODY_MAX (1024 * 1024)
 
 static void read_client(client_t *c) {
+	if (c->upload_left > 0) {
+		upload_read(c);
+		return;
+	}
+
 	if (c->body_want) {
 		char chunk[4096];
 		ssize_t n = recv(c->fd, chunk, sizeof(chunk), 0);
@@ -2601,7 +2835,16 @@ static void read_client(client_t *c) {
 
 	// A body, when the request has one: what arrived with the headers first,
 	// the rest as it comes.
-	long length = request_content_length(c->request, head_len);
+	long long length = request_content_length(c->request, head_len);
+	if (length > 0 && (is_stream_upload(c) || is_firmware_upload(c))) {
+		char rest[REQUEST_MAX];
+		size_t already = c->request_len - head_len;
+		memcpy(rest, c->request + head_len, already);
+		c->request[head_len] = '\0';
+		c->request_len = head_len;
+		upload_start(c, length, rest, already);
+		return;
+	}
 	if (length > 0) {
 		if (length > BODY_MAX) {
 			reply_status(c, "413 Payload Too Large", "too long");
@@ -2934,7 +3177,23 @@ static void *sonixlink_worker(void *unused) {
 		clients[i].fd = -1;
 	}
 
+	bool receiving = false;
 	for (;;) {
+		// Also with the switch off: what was streamed before it went off still
+		// has to go once it has been played.
+		streamdrop_tick();
+
+		// The app and the person holding it wait for a file on its way in, so
+		// for that long this thread is not an idle one.
+		bool uploading = false;
+		for (int i = 0; i < MAX_CLIENTS; i++) {
+			uploading = uploading || (clients[i].fd >= 0 && (clients[i].upload || clients[i].firmware));
+		}
+		if (uploading != receiving) {
+			receiving = uploading;
+			thread_set_background_level(receiving);
+		}
+
 		// Bluetooth links handed over since the last pass get a slot of their
 		// own, kept until the link goes quiet.
 		int links[PENDING_LINKS];

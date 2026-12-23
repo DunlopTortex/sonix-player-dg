@@ -1,7 +1,9 @@
 #include "fwupdate.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "lvgl/lvgl.h"
 
@@ -13,6 +15,7 @@
 #include "src/system/device/ota.h"
 #include "src/system/device/power.h"
 #include "src/system/device/sysinfo.h"
+#include "src/system/device/system.h"
 
 #define CARD_W 420
 #define BUTTON_H 64
@@ -28,6 +31,8 @@
 
 // Between "Installing..." being drawn and the screen fading out.
 #define INSTALL_DELAY_MS 600
+
+#define FIRMWARE_MIN_BATTERY_PERCENT 30
 
 typedef void (*action_fn)(void);
 
@@ -660,12 +665,69 @@ static void show_choice(void) {
 	set_button(2, "cancel", false, close_card);
 }
 
+bool fwupdate_battery_ok(void) {
+	// Charge check first, like the stock player: an update that loses power
+	// halfway leaves the device in recovery with a half-written kernel, the one
+	// failure here that cannot be undone from the UI. An unreadable level must
+	// not block the update: the reader returns "!!" when it cannot find the
+	// gauge (the host build, and any firmware naming that sysfs node
+	// differently), and refusing to update over a battery nobody can measure
+	// would be the opposite of useful.
+	char *percent_text = read_battery_percent();
+	int percent = 100;
+	if (percent_text && percent_text[0] >= '0' && percent_text[0] <= '9') {
+		percent = atoi(percent_text);
+	}
+	if (percent < FIRMWARE_MIN_BATTERY_PERCENT && !read_battery_charging()) {
+		gui_notify_popup("system_battery_warning");
+		return false;
+	}
+	return true;
+}
+
+static void offer_clicked(void) {
+	if (!fwupdate_battery_ok()) {
+		close_card();
+		return;
+	}
+	sd_clicked();
+}
+
+static void open_card(void);
+
+void fwupdate_offer(void) {
+	char path[512];
+	struct stat st;
+	// Not over a check or a download the card is already showing.
+	if (phase != PHASE_NONE || !firmware_update_file_find(path, sizeof(path)) || stat(path, &st) != 0) {
+		return;
+	}
+	if (!veil) {
+		build();
+	}
+	char size_text[32], message[320];
+	sysinfo_format_size((uint64_t)st.st_size, size_text, sizeof(size_text));
+	const char *name = strrchr(path, '/');
+	snprintf(message, sizeof(message), "%s\n%.80s (%s)", tr("system_update_confirm"), name ? name + 1 : path,
+			 size_text);
+	layout(tr("system_update_firmware"), message, false, false);
+	set_button(0, "system_update", true, offer_clicked);
+	set_button(1, "cancel", false, close_card);
+	hide_buttons(2);
+	open_card();
+	power_screen_on();
+}
+
 void fwupdate_show(void) {
 	if (!veil) {
 		build();
 	}
 	phase = PHASE_NONE;
 	show_choice();
+	open_card();
+}
+
+static void open_card(void) {
 	lv_obj_set_hidden(veil, false);
 	lv_obj_move_foreground(veil);
 	if (!holding_screen) {

@@ -199,6 +199,11 @@ void device_state_scrub_commit(void);
 bool device_state_scrub_active(double *position_out);
 void device_state_stop(void);
 
+// Forgets the loaded track and empties the queue, as if nothing had been played
+// yet: for a file that is about to be deleted. Playback must be stopped. The
+// queue written down for the next boot is left as it is.
+void device_state_unload(void);
+
 // Call just before stopping playback because the storage it is reading from is
 // being taken away -- the card removed, or exported to a computer. It notes
 // where the track was, so that the next press of play carries on from there
