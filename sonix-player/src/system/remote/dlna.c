@@ -8,6 +8,7 @@
 #include <limits.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,14 +16,19 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/ioctl.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+#include <linux/wireless.h>
 
 #include "src/system/decode/growfile.h"
 #include "src/system/net/http.h"
 #include "src/system/device/sysserver.h"
 #include "src/system/core/utils.h"
 #include "src/system/core/lang.h"
+#include "src/system/core/logging.h"
 
 // The two sockets, and which side listens on each. See dlna.h.
 #define STREAMER_SOCKET "/data/dmr_streamer"
@@ -1097,6 +1103,290 @@ static bool desired_on;
 static bool actual_on;
 static bool service_up;
 
+// ---------------------------------------------------------------------------
+// running dmrd, and keeping an eye on it
+// ---------------------------------------------------------------------------
+//
+// sys_server answers "OK" to DLNA:TURN_ON, but on the R1 it does not start
+// dmrd: /data/dlna_result.txt, which dmrd writes first thing, never appears,
+// and no dmrd is running. So after the request the watch looks for dmrd, and
+// if it is not there, starts it itself (`dmrd -f "<name>"`, without the
+// shell), as a child of this process with its output in the log. If it ends,
+// its exit status (a signal, or a code) goes in the log too and it is started
+// again: WATCH_LAUNCHES times at most per switch-on, so a dmrd that cannot run
+// does not become a loop; after that the page shows the start as failed. A
+// dmrd that sys_server did start is left alone and looked for now and then.
+//
+// sys_server's TURN_OFF ends with a killall dmrd, which ends a dmrd started
+// here too; the watch sees the switch is off and reaps it.
+//
+// The watch also keeps the Wi-Fi out of power saving while DLNA is on. dmrd
+// answers searches sent to the SSDP multicast group (it ignores unicast ones),
+// and with power saving on, the R1 missed about two thirds of the multicast
+// frames on the network: phones found it now and then, or not at all. What
+// power saving was before is put back when DLNA goes off.
+
+#define DLNA_RESULT_PATH "/data/dlna_result.txt"
+#define DMRD_COMM "dmrd"
+#define WIFI_IFACE "wlan0"
+#define WATCH_FIRST_MS 2000
+#define WATCH_EVERY_MS 2000
+#define WATCH_LAUNCHES 3
+#define WATCH_REAP_MS 3000
+
+// Bumped by every start and stop, so a watch from an earlier switch-on stops.
+static unsigned watch_generation; // under ctl_lock
+
+static bool watch_current(unsigned generation) {
+	pthread_mutex_lock(&ctl_lock);
+	bool current = service_up && watch_generation == generation;
+	pthread_mutex_unlock(&ctl_lock);
+	return current;
+}
+
+// Sleeps, a quarter of a second at a time; false as soon as the watch is over.
+static bool watch_sleep(unsigned generation, int ms) {
+	for (int waited = 0; waited < ms; waited += 250) {
+		if (!watch_current(generation)) {
+			return false;
+		}
+		usleep(250 * 1000);
+	}
+	return watch_current(generation);
+}
+
+// The pid of a running dmrd, or 0.
+static pid_t dmrd_pid(void) {
+	DIR *proc = opendir("/proc");
+	if (!proc) {
+		return 0;
+	}
+
+	pid_t found = 0;
+	struct dirent *de;
+	while (!found && (de = readdir(proc)) != NULL) {
+		if (de->d_name[0] < '0' || de->d_name[0] > '9') {
+			continue; // not a pid
+		}
+
+		char path[320];
+		snprintf(path, sizeof(path), "/proc/%s/comm", de->d_name);
+		FILE *f = fopen(path, "r");
+		if (!f) {
+			continue;
+		}
+		char comm[64] = "";
+		if (fgets(comm, sizeof(comm), f)) {
+			comm[strcspn(comm, "\r\n")] = '\0';
+			if (strcmp(comm, DMRD_COMM) == 0) {
+				found = (pid_t)atoi(de->d_name);
+			}
+		}
+		fclose(f);
+	}
+	closedir(proc);
+	return found;
+}
+
+// What dmrd last wrote about its start: dlna_success_init or dlna_fail_init.
+static void log_result_file(void) {
+	char *text = read_file_content(DLNA_RESULT_PATH);
+	if (!text) {
+		printf("dlna: %s: %s\n", DLNA_RESULT_PATH, strerror(errno));
+		return;
+	}
+	text[strcspn(text, "\r\n")] = '\0';
+	printf("dlna: %s says \"%s\"\n", DLNA_RESULT_PATH, text);
+	free(text);
+}
+
+// --- Wi-Fi power saving, through the wireless extensions (no iw on the device)
+
+// 1 on, 0 off, -1 when the driver will not say.
+static int wifi_power_save_get(void) {
+	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (fd < 0) {
+		return -1;
+	}
+	struct iwreq req;
+	memset(&req, 0, sizeof(req));
+	snprintf(req.ifr_name, sizeof(req.ifr_name), "%s", WIFI_IFACE);
+	int rc = ioctl(fd, SIOCGIWPOWER, &req);
+	close(fd);
+	return rc < 0 ? -1 : (req.u.power.disabled ? 0 : 1);
+}
+
+static bool wifi_power_save_set(bool on) {
+	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (fd < 0) {
+		return false;
+	}
+	struct iwreq req;
+	memset(&req, 0, sizeof(req));
+	snprintf(req.ifr_name, sizeof(req.ifr_name), "%s", WIFI_IFACE);
+	req.u.power.disabled = on ? 0 : 1;
+	req.u.power.flags = IW_POWER_ON; // cfg80211 takes "on" (or all-receive) and nothing finer
+	int rc = ioctl(fd, SIOCSIWPOWER, &req);
+	int err = errno;
+	close(fd);
+	if (rc < 0) {
+		printf("dlna: Wi-Fi power saving %s: %s\n", on ? "on" : "off", strerror(err));
+		return false;
+	}
+	return true;
+}
+
+// What power saving was before DLNA turned it off, to put back: -1 when it was
+// not touched.
+static int power_save_before = -1; // under ctl_lock
+
+// Turns power saving off, remembering what it was the first time. Called on
+// every tick: a Wi-Fi that drops and comes back (or the driver reloaded by a
+// Wi-Fi switch) starts with it on again. Under ctl_lock, and only while this
+// watch is current, so it cannot undo power_save_restore() from a stop that
+// came in meanwhile (the ioctls are quick).
+static void power_save_keep_off(unsigned generation) {
+	pthread_mutex_lock(&ctl_lock);
+	if (service_up && watch_generation == generation && wifi_power_save_get() == 1) {
+		if (power_save_before < 0) {
+			power_save_before = 1;
+		}
+		if (wifi_power_save_set(false)) {
+			printf("dlna: Wi-Fi power saving off while DLNA is on\n");
+		}
+	}
+	pthread_mutex_unlock(&ctl_lock);
+}
+
+static void power_save_restore(void) {
+	pthread_mutex_lock(&ctl_lock);
+	if (power_save_before == 1 && wifi_power_save_set(true)) {
+		printf("dlna: Wi-Fi power saving back on\n");
+	}
+	power_save_before = -1;
+	pthread_mutex_unlock(&ctl_lock);
+}
+
+// --- dmrd as this process's child
+
+// Starts dmrd as sys_server would. Returns its pid, or 0.
+static pid_t launch_dmrd(const char *name, int attempt) {
+	pid_t pid = fork();
+	if (pid < 0) {
+		perror("dlna: fork");
+		return 0;
+	}
+	if (pid == 0) {
+		logging_child_stdio(); // its own output goes into the log
+		execl(DMRD_BIN, DMRD_COMM, "-f", name, (char *)NULL);
+		_exit(127);
+	}
+	printf("dlna: dmrd started by the player (pid %d, %d of %d)\n", (int)pid, attempt, WATCH_LAUNCHES);
+	return pid;
+}
+
+// Says in the log how a dmrd of ours ended.
+static void log_exit(pid_t pid, int status, bool turned_off) {
+	const char *why = turned_off ? " (DLNA was turned off)" : "";
+	if (WIFSIGNALED(status)) {
+		int sig = WTERMSIG(status);
+		printf("dlna: dmrd (pid %d) was killed by signal %d (%s)%s%s\n", (int)pid, sig, strsignal(sig),
+			   WCOREDUMP(status) ? ", core dumped" : "", why);
+	} else if (WIFEXITED(status)) {
+		int code = WEXITSTATUS(status);
+		printf("dlna: dmrd (pid %d) exited with code %d%s%s\n", (int)pid, code,
+			   code == 127 ? " (it could not be run)" : "", why);
+	}
+}
+
+// True if our dmrd has ended (and is reaped).
+static bool child_ended(pid_t pid, bool turned_off) {
+	int status = 0;
+	pid_t r = waitpid(pid, &status, WNOHANG);
+	if (r == pid) {
+		log_exit(pid, status, turned_off);
+		return true;
+	}
+	return r < 0 && errno == ECHILD; // not ours to wait for any more
+}
+
+// DLNA is off: sys_server's killall should have ended our dmrd. Reaped here,
+// and ended by hand if it is still there after WATCH_REAP_MS.
+static void reap_child(pid_t pid) {
+	for (int waited = 0; waited < WATCH_REAP_MS; waited += 100) {
+		if (child_ended(pid, true)) {
+			return;
+		}
+		usleep(100 * 1000);
+	}
+	kill(pid, SIGTERM);
+	int status = 0;
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+	}
+	log_exit(pid, status, true);
+}
+
+static void *watch_worker(void *arg) {
+	unsigned generation = (unsigned)(uintptr_t)arg;
+	thread_be_background("dlna watch");
+
+	// Copied now: the child must not call into stdio after fork().
+	char name[96];
+	snprintf(name, sizeof(name), "%s", dlna_name());
+
+	pid_t child = 0;  // a dmrd started here
+	int launches = 0;
+	bool first = true;
+
+	while (watch_sleep(generation, first ? WATCH_FIRST_MS : WATCH_EVERY_MS)) {
+		power_save_keep_off(generation);
+
+		if (child && child_ended(child, false)) {
+			log_result_file();
+			child = 0;
+		}
+
+		pid_t running = child ? child : dmrd_pid();
+		if (first) {
+			log_result_file();
+			if (running) {
+				printf("dlna: dmrd is running (pid %d)\n", (int)running);
+			} else {
+				printf("dlna: sys_server did not start dmrd\n");
+			}
+			first = false;
+		}
+		if (running) {
+			continue;
+		}
+
+		if (launches == WATCH_LAUNCHES) {
+			printf("dlna: dmrd does not stay up after %d starts; the renderer cannot be found\n", WATCH_LAUNCHES);
+			set_error(tr("dlna_start_failed"));
+			break;
+		}
+		child = launch_dmrd(name, ++launches);
+	}
+
+	if (child) {
+		reap_child(child);
+	}
+	return NULL;
+}
+
+static void watch_start(void) {
+	pthread_mutex_lock(&ctl_lock);
+	unsigned generation = ++watch_generation;
+	pthread_mutex_unlock(&ctl_lock);
+
+	pthread_t t;
+	if (pthread_create(&t, NULL, watch_worker, (void *)(uintptr_t)generation) == 0) {
+		pthread_detach(t);
+	} else {
+		fprintf(stderr, "dlna: no watch thread; dmrd is left to sys_server\n");
+	}
+}
+
 static void service_start(void) {
 	server_stopping = false;
 	queue_clear();
@@ -1144,11 +1434,14 @@ static void service_start(void) {
 	pthread_mutex_lock(&ctl_lock);
 	service_up = true;
 	pthread_mutex_unlock(&ctl_lock);
+
+	watch_start();
 }
 
 static void service_stop(void) {
 	pthread_mutex_lock(&ctl_lock);
 	bool up = service_up;
+	watch_generation++; // the watch lets dmrd go
 	pthread_mutex_unlock(&ctl_lock);
 
 	if (up) {
@@ -1180,6 +1473,8 @@ static void service_stop(void) {
 		listen_fd = -1;
 	}
 	unlink(STREAMER_SOCKET);
+
+	power_save_restore();
 
 	// Again, and not a bare queue_clear(): an abandoned download is detached
 	// and may still be between "there is enough" and its queue_push. This

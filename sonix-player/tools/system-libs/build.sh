@@ -6,16 +6,19 @@
 # place of the stock ones, for the device's glibc 2.22:
 #
 #   usr/lib/libssl.so.1.1, libcrypto.so.1.1   OpenSSL 1.1.1w
-#   usr/lib/libupnp.so.6, libixml.so.2,
-#           libthreadutil.so.6                 pupnp 1.6.25
 #   usr/lib/libsndfile.so.1                    libsndfile 1.2.2
 #   usr/lib/libfdk-aac.so.2                    fdk-aac 2.0.3
 #   usr/bin/ntfs-3g                            ntfs-3g 2022.10.3, libntfs-3g linked in
 #   usr/bin/thttpd                             thttpd 2.29
 #
 # Same sonames, paths and configuration as the stock builds, so the stock
-# programs that use them (wpa_supplicant, ntpd, curl, adbd, dmrd, bluealsa)
-# load them unchanged.
+# programs that use them (wpa_supplicant, ntpd, curl, adbd, bluealsa) load
+# them unchanged.
+#
+# pupnp is not among them. The stock libupnp is HiBy's own build of 1.6.25
+# (libupnp.so.6.4.1), the same version as upstream's latest 1.6, and dmrd, its
+# only user, is built against it: a rebuild would gain nothing, so the image
+# keeps the stock libupnp, libixml and libthreadutil.
 #
 # STOCK_ROOTFS is an extracted stock root filesystem; its lib/ and
 # usr/lib/libfuse.so.2 are linked against, so nothing asks for a symbol or a
@@ -58,7 +61,6 @@ python3 -c 'import elftools' 2>/dev/null || { echo "missing: python3-pyelftools"
 # of its own; the 2.29 tarball's sources are in a pull request of a mirror.
 SOURCES=(
 	"openssl|https://github.com/openssl/openssl|refs/tags/OpenSSL_1_1_1w|e04bd3433fd84e1861bf258ea37928d9845e6a86"
-	"pupnp|https://github.com/pupnp/pupnp|refs/tags/release-1.6.25|ce7d3da274b9bed89d01df20f1e5568327c10f3b"
 	"libsndfile|https://github.com/libsndfile/libsndfile|refs/tags/1.2.2|72f6af15e8f85157bd622ed45b979025828b7001"
 	"fdk-aac|https://github.com/mstorsjo/fdk-aac|refs/tags/v2.0.3|716f4394641d53f0d79c9ddac3fa93b03a49f278"
 	"ntfs-3g|https://github.com/tuxera/ntfs-3g|refs/tags/2022.10.3|78414d93613532fd82f3a82aba5d4a1c32898781"
@@ -193,20 +195,6 @@ CC="$CC" CXX="$CC" CFLAGS=-Os LIBS="$LIBCOMPAT" ./configure "${AUTOTOOLS[@]}" --
 	--disable-external-libs --disable-mpeg --disable-full-suite --disable-sqlite --disable-alsa --disable-octave
 make -j"$JOBS" src/libsndfile.la
 $CROSS-strip --strip-unneeded -o "$OUT/usr/lib/libsndfile.so.1" src/.libs/libsndfile.so.1
-
-# ---------------------------------------------------------------------------
-# pupnp: client, device, web server, tools and IPv6, with large files, as the
-# stock one. dmrd is built against it.
-# ---------------------------------------------------------------------------
-step "pupnp 1.6.25"
-fresh pupnp
-./bootstrap
-CC="$CC" CFLAGS=-Os LIBS="$LIBCOMPAT" ./configure "${AUTOTOOLS[@]}" --disable-static --enable-ipv6 --disable-samples
-make -j"$JOBS"
-grep -q '^#define _FILE_OFFSET_BITS 64' upnp/inc/upnpconfig.h || { echo "pupnp: built without large files" >&2; exit 1; }
-$CROSS-strip --strip-unneeded -o "$OUT/usr/lib/libupnp.so.6" upnp/.libs/libupnp.so.6
-$CROSS-strip --strip-unneeded -o "$OUT/usr/lib/libixml.so.2" ixml/.libs/libixml.so.2
-$CROSS-strip --strip-unneeded -o "$OUT/usr/lib/libthreadutil.so.6" threadutil/.libs/libthreadutil.so.6
 
 # ---------------------------------------------------------------------------
 # ntfs-3g: the device's libfuse, libntfs-3g linked into the program
