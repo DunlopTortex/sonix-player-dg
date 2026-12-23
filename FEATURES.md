@@ -166,7 +166,7 @@ This is everything Sonix Player can do today, on both the **R1** and the **R3 Pr
 - **AirPods** - battery for each earbud and the case, and noise control (off, noise cancellation, transparency, adaptive). You choose which modes the stem switches between.
 - **Bluetooth receiver** - a phone or a computer connects to the player and plays through it, like a speaker. The codec and the quality of what comes in are shown.
 - **AirPlay** - play from an iPhone, iPad or Mac on the player.
-- **DLNA** - send music to the player from an app on your phone (needs a microSD card).
+- **DLNA** - send music to the player from an app on your phone (needs a microSD card). While it is on, Wi-Fi power saving is off, so phones can find the player; it goes back on with DLNA.
 - **Wi-Fi transfer** - open `sonix-transfer.local` (or the address on screen) in a browser on the same Wi-Fi to upload files and folders, download, rename, move and delete, and see hidden files. Music stops when it is turned on. It keeps running when you leave the page, until you turn it off there or in the Control centre (or the Wi-Fi goes). Uploaded music is added to the library a few seconds after the upload ends.
 - **SonixLink** - control the player from the SonixLink app on your phone, over Wi-Fi or Bluetooth: browse the library, the queue and the favourites, with covers.
 - **USB storage** - with the player on, connect it to a computer or a phone with the cable and the microSD shows up as a drive. With Detect changes on, the library picks up the new music when you unplug it.

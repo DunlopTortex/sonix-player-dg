@@ -441,9 +441,9 @@ programs the stock firmware has, the same files in both models:
 
 The sonames, paths and build options are the stock ones, so the stock
 programs that use them (`wpa_supplicant`, `ntpd`, `curl`, `adbd`,
-`shairport`, `bluealsa`) load them unchanged. pupnp stays the stock 1.6.21:
-`dmrd`, the DLNA renderer and its only user, is HiBy's build against it and did
-not stay up while 1.6.25 was in its place. They are built by
+`shairport`, `bluealsa`) load them unchanged. pupnp stays the stock one:
+HiBy's own build of 1.6.25, the latest 1.6, which `dmrd`, the DLNA renderer and
+its only user, is built against. They are built by
 `tools/system-libs/build.sh` from the upstream sources, against the device's
 own glibc 2.22 taken from a stock rootfs, and checked with
 `tools/system-libs/abicheck.py`:

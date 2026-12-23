@@ -15,10 +15,10 @@
 # programs that use them (wpa_supplicant, ntpd, curl, adbd, bluealsa) load
 # them unchanged.
 #
-# pupnp is not among them: dmrd, its only user, is HiBy's build against the
-# stock 1.6.21 and did not stay up while 1.6.25 was in its place (DLNA switched on,
-# no renderer on the network), so the image keeps the stock libupnp, libixml
-# and libthreadutil.
+# pupnp is not among them. The stock libupnp is HiBy's own build of 1.6.25
+# (libupnp.so.6.4.1), the same version as upstream's latest 1.6, and dmrd, its
+# only user, is built against it: a rebuild would gain nothing, so the image
+# keeps the stock libupnp, libixml and libthreadutil.
 #
 # STOCK_ROOTFS is an extracted stock root filesystem; its lib/ and
 # usr/lib/libfuse.so.2 are linked against, so nothing asks for a symbol or a
