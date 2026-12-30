@@ -5,6 +5,7 @@
 #include "src/gui/shell/gridpage.h"
 #include "src/gui/shell/icons.h"
 #include "src/gui/streaming/plexpage.h"
+#include "src/gui/streaming/embypage.h"
 #include "src/gui/streaming/podcastpage.h"
 #include "src/gui/streaming/qobuzpage.h"
 #include "src/gui/streaming/radiopage.h"
@@ -18,6 +19,7 @@ void streaming_init(gui_config_t *cfg) {
 	tidalpage_init(cfg);
 	plexpage_init(cfg);
 	podcastpage_init(cfg);
+	embypage_init(cfg);
 
 	const grid_entry_t entries[] = {
 		{"tidal", &icon_menu_tidal, &tidal_screen, NULL},
@@ -25,6 +27,7 @@ void streaming_init(gui_config_t *cfg) {
 		{"plex", &icon_menu_plex, &plex_screen, NULL},
 		{"radio", &icon_menu_radio, &radiopage_screen, NULL},
 		{"podcasts", &icon_menu_podcast, &podcast_screen, NULL},
+		{"emby", &icon_menu_emby, &emby_screen, NULL},
 	};
 
 	// Two columns and three rows of tile, exactly like Music and Wireless, so a

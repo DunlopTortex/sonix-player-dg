@@ -36,6 +36,7 @@
 #include "src/system/input/hookclicks.h"
 #include "src/system/input/keymap.h"
 #include "src/system/core/panel.h"
+#include "src/system/streaming/embycache.h"
 #include "src/system/streaming/qobuzcache.h"
 #include "src/system/streaming/podcastcache.h"
 #include "src/system/streaming/podcastsubs.h"
@@ -866,6 +867,7 @@ static void card_databases_attach(const char *root) {
 	qobuzcache_set_root(root);
 	tidalcache_set_root(root);
 	plexcache_set_root(root);
+	embycache_set_root(root);
 	podcastcache_set_root(root);
 	podcastsubs_set_root(root);
 	podcaststate_set_root(root);

@@ -18,6 +18,7 @@
 #include "src/system/streaming/podcast.h"
 #include "src/system/streaming/podcastcache.h"
 #include "src/system/streaming/podcaststate.h"
+#include "src/system/streaming/embycache.h"
 #include "src/system/streaming/qobuzcache.h"
 #include "src/system/streaming/radio.h"
 #include "src/system/streaming/plexcache.h"
@@ -145,7 +146,7 @@ static bool remember_enabled(void) { return config_get_int("player", "remember_t
 // position, and a streaming cache file will not exist at the next boot.
 static bool remember_worth_saving(const device_state_t *state) {
 	return !state->live && state->current_file[0] && !qobuzcache_owns(state->current_file) &&
-		   !tidalcache_owns(state->current_file) && !plexcache_owns(state->current_file) &&
+		   !tidalcache_owns(state->current_file) && !plexcache_owns(state->current_file) && !embycache_owns(state->current_file) &&
 		   !streamdrop_owns(state->current_file);
 }
 
@@ -403,7 +404,7 @@ static void queue_persist(void) {
 		// empty themselves) and the next boot would restore a queue of paths
 		// that no longer exist, mixed in with the user's own tracks. Both
 		// services, and files streamed from the phone, for the same reason.
-		if (qobuzcache_owns(path) || tidalcache_owns(path) || plexcache_owns(path) || streamdrop_owns(path)) {
+		if (qobuzcache_owns(path) || tidalcache_owns(path) || plexcache_owns(path) || embycache_owns(path) || streamdrop_owns(path)) {
 			from_stream = true;
 			break;
 		}
@@ -430,7 +431,7 @@ void device_state_queue_changed(void) { queue_persist(); }
 
 // One per streaming service plus headroom: four is already twice as many as
 // exist.
-#define PREPARE_CB_MAX 4
+#define PREPARE_CB_MAX 8
 static device_state_prepare_cb prepare_cbs[PREPARE_CB_MAX];
 static int prepare_cb_count;
 
@@ -439,7 +440,7 @@ void device_state_add_prepare_cb(device_state_prepare_cb cb) {
 		return;
 	}
 	// Registering twice would mean preparing the same track twice. The cost is
-	// one walk over four entries, once at start-up.
+	// one short walk, once at start-up.
 	for (int i = 0; i < prepare_cb_count; i++) {
 		if (prepare_cbs[i] == cb) {
 			return;

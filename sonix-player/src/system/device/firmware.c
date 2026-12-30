@@ -12,6 +12,8 @@
 #include "src/system/audio/audio.h"
 #include "src/system/device/clock.h"
 #include "src/system/core/config.h"
+#include "src/system/streaming/embycache.h"
+#include "src/system/streaming/embyremote.h"
 #include "src/system/streaming/qobuzcache.h"
 #include "src/system/streaming/podcastcache.h"
 #include "src/system/streaming/plexcache.h"
@@ -139,9 +141,11 @@ void firmware_update_start(void) {
 
 	// The streaming caches (tracks and covers) survive no power cycle, the
 	// update's included.
+	embyremote_shutdown();
 	qobuzcache_clear_on_exit();
 	tidalcache_clear_on_exit();
 	plexcache_clear_on_exit();
+	embycache_clear_on_exit();
 	podcastcache_clear_on_exit();
 	dlna_clear_on_exit();
 	streamdrop_clear_on_exit();

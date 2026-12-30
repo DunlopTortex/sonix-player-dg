@@ -41,6 +41,9 @@
 #include "src/system/audio/eq.h"
 #include "src/system/audio/headset.h"
 #include "src/system/input/keymap.h"
+#include "src/system/streaming/emby.h"
+#include "src/system/streaming/embycache.h"
+#include "src/system/streaming/embyremote.h"
 #include "src/system/streaming/qobuz.h"
 #include "src/system/streaming/tidal.h"
 #include "src/system/remote/dlna.h"
@@ -1965,6 +1968,7 @@ int main(int argc, char **argv) {
 	qobuz_init();
 	tidal_init();
 	plex_init();
+	emby_init();
 	// lastfm_init();
 	listenbrainz_init();
 
@@ -2183,6 +2187,7 @@ int main(int argc, char **argv) {
 	qobuzcache_set_root(card_root && card_root[0] ? card_root : gui_cfg.sd_root_path);
 	tidalcache_set_root(card_root && card_root[0] ? card_root : gui_cfg.sd_root_path);
 	plexcache_set_root(card_root && card_root[0] ? card_root : gui_cfg.sd_root_path);
+	embycache_set_root(card_root && card_root[0] ? card_root : gui_cfg.sd_root_path);
 	podcastcache_set_root(card_root && card_root[0] ? card_root : gui_cfg.sd_root_path);
 	podcastsubs_set_root(card_root && card_root[0] ? card_root : gui_cfg.sd_root_path);
 	podcaststate_set_root(card_root && card_root[0] ? card_root : gui_cfg.sd_root_path);
@@ -2206,6 +2211,7 @@ int main(int argc, char **argv) {
 	library_forget_under(tidalcache_dir());
 	library_forget_under(streamdrop_dir());
 	library_forget_under(plexcache_dir());
+	library_forget_under(embycache_dir());
 	if (!tls_available()) {
 		fprintf(stderr, "tls: unavailable; https radio stations cannot be opened\n");
 	}
@@ -2223,6 +2229,7 @@ int main(int argc, char **argv) {
 	// Its worker starts here but stays idle: no socket is opened until the
 	// switch is on, which the same config read decides.
 	sonixlink_init();
+	embyremote_init();
 
 	// The sleep timers, as they were left. Before the interface: the music,
 	// audiobook and podcast pages read their switch and their wheels while
