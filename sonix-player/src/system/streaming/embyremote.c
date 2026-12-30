@@ -196,8 +196,17 @@ bool embyremote_parse_message(const char *json, embyremote_msg_t *out) {
 				out->item_ids = calloc((size_t)len, sizeof(char *));
 				if (out->item_ids) {
 					for (int i = 0; i < len; i++) {
+						int elem = json_at(&doc, ids, i);
 						char id[EMBY_ID_MAX] = "";
-						if (json_str(&doc, json_at(&doc, ids, i), id, sizeof(id)) && id[0]) {
+						if (elem >= 0 && doc.toks[elem].type == JSON_NUMBER) {
+							long long num = json_llong(&doc, elem, -1);
+							if (num >= 0) {
+								snprintf(id, sizeof(id), "%lld", num);
+							}
+						} else {
+							json_str(&doc, elem, id, sizeof(id));
+						}
+						if (id[0]) {
 							out->item_ids[out->item_id_count] = strdup(id);
 							if (out->item_ids[out->item_id_count]) {
 								out->item_id_count++;
@@ -590,6 +599,7 @@ static void *resolve_play_thread(void *arg) {
 	if (tracks) {
 		int n = emby_resolve_play_items((const char *const *)job->item_ids, job->count, tracks, MAX_REMOTE_TRACKS);
 		if (n > 0) {
+			printf("embyremote: resolved %d track(s) for %s (start=%d)\n", n, job->play_command, job->start_index);
 			embyremote_cmd_t cmd;
 			memset(&cmd, 0, sizeof(cmd));
 			cmd.kind = EMBY_CMD_PLAY_TRACKS;
@@ -602,7 +612,7 @@ static void *resolve_play_thread(void *arg) {
 			push_cmd(&cmd);
 			tracks = NULL;
 		} else {
-			fprintf(stderr, "embyremote: Play resolved no tracks\n");
+			fprintf(stderr, "embyremote: Play resolved no tracks (rc=%d, err=%s)\n", n, emby_last_error());
 			free(tracks);
 		}
 	}
@@ -664,7 +674,10 @@ static void ws_on_tick(embyws_t *ws, void *user) {
 	if (now - ctx->last_keepalive_ms >= ctx->keepalive_ms) {
 		char ka[64];
 		embyremote_build_keepalive_json(ka, sizeof(ka));
-		if (embyws_send_text(ws, ka, strlen(ka))) {
+		// Send both Emby's JSON KeepAlive and an RFC 6455 Ping so Emby replies
+		// with a Pong frame, refreshing the socket's receive timestamp and
+		// keeping the connection alive indefinitely while idle.
+		if (embyws_send_text(ws, ka, strlen(ka)) && embyws_send_ping(ws)) {
 			ctx->last_keepalive_ms = now;
 		}
 	}
@@ -691,6 +704,8 @@ static void ws_on_message(embyws_t *ws, const char *text, size_t len, void *user
 	}
 
 	case EMBY_MSG_PLAY:
+		printf("embyremote: received Play (%s, %d item id(s), start=%d)\n", msg.play_command, msg.item_id_count,
+			   msg.start_index);
 		if (msg.item_id_count > 0) {
 			resolve_job_t *job = calloc(1, sizeof(*job));
 			if (job) {
@@ -820,6 +835,21 @@ static void *ws_loop_main(void *arg) {
 		if (gen_is_current(my_gen)) {
 			set_state(EMBY_REMOTE_CONNECTING);
 		}
+
+		// Register capabilities over HTTP BEFORE opening the WebSocket so Emby
+		// already has an active authenticated session for this DeviceId when
+		// /embywebsocket attaches (critical after a device reboot when no
+		// AuthenticateByName call has run in this session).
+		char pre_caps[512];
+		if (embyremote_build_capabilities_json(emby_device_id(), pre_caps, sizeof(pre_caps))) {
+			if (!emby_report_capabilities(pre_caps)) {
+				fprintf(stderr, "embyremote: pre-connect capability registration failed: %s\n", emby_last_error());
+			}
+		}
+
+		char ws_headers[768];
+		emby_build_auth_headers(ws_headers, sizeof(ws_headers));
+
 		ws_ctx_t ctx = {.gen = my_gen, .opened = false, .keepalive_ms = DEFAULT_KEEPALIVE_MS, .last_keepalive_ms = 0};
 		embyws_callbacks_t cbs = {
 			.on_open = ws_on_open,
@@ -828,7 +858,7 @@ static void *ws_loop_main(void *arg) {
 			.on_closed = ws_on_closed,
 		};
 
-		embyws_t *ws = embyws_create(emby_address(), emby_token(), emby_device_id(), &cbs, &ctx);
+		embyws_t *ws = embyws_create(emby_address(), emby_token(), emby_device_id(), ws_headers, &cbs, &ctx);
 		if (!ws) {
 			sleep_interruptible(my_gen, 5000);
 			continue;

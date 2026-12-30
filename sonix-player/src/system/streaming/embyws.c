@@ -37,6 +37,7 @@ struct embyws {
 	int port;
 	bool tls_mode;
 	char path[1024];
+	char extra_headers[768];
 
 	embyws_callbacks_t cbs;
 	void *user;
@@ -173,7 +174,7 @@ static bool parse_base_url(const char *base_url, const char *token, const char *
 	return n > 0 && (size_t)n < sizeof(ws->path);
 }
 
-embyws_t *embyws_create(const char *base_url, const char *token, const char *device_id,
+embyws_t *embyws_create(const char *base_url, const char *token, const char *device_id, const char *extra_headers,
 						const embyws_callbacks_t *cbs, void *user) {
 	embyws_t *ws = calloc(1, sizeof(*ws));
 	if (!ws) {
@@ -185,6 +186,9 @@ embyws_t *embyws_create(const char *base_url, const char *token, const char *dev
 		ws->cbs = *cbs;
 	}
 	ws->user = user;
+	if (extra_headers && extra_headers[0]) {
+		snprintf(ws->extra_headers, sizeof(ws->extra_headers), "%s", extra_headers);
+	}
 	if (!parse_base_url(base_url, token, device_id, ws)) {
 		pthread_mutex_destroy(&ws->lock);
 		free(ws);
@@ -274,6 +278,7 @@ static int connect_tcp(const char *host, int port, int timeout_ms, volatile bool
 			}
 			int one = 1;
 			setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+			setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
 			struct timeval rtv = {.tv_sec = WS_IDLE_POLL_SECS, .tv_usec = 0};
 			struct timeval stv = {.tv_sec = 10, .tv_usec = 0};
 			setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
@@ -450,6 +455,13 @@ bool embyws_send_text(embyws_t *ws, const char *text, size_t len) {
 		return false;
 	}
 	return write_frame(ws, OP_TEXT, (const unsigned char *)text, len);
+}
+
+bool embyws_send_ping(embyws_t *ws) {
+	if (!ws || ws->closed) {
+		return false;
+	}
+	return write_frame(ws, OP_PING, NULL, 0);
 }
 
 static bool read_handshake_headers(embyws_t *ws, char *out, size_t out_size) {
@@ -662,7 +674,7 @@ void embyws_run(embyws_t *ws) {
 		snprintf(host_hdr, sizeof(host_hdr), "%s:%d", ws->host, ws->port);
 	}
 
-	char req[1600];
+	char req[2560];
 	int rlen = snprintf(req, sizeof(req),
 						"GET %s HTTP/1.1\r\n"
 						"Host: %s\r\n"
@@ -670,8 +682,9 @@ void embyws_run(embyws_t *ws) {
 						"Connection: Upgrade\r\n"
 						"Sec-WebSocket-Key: %s\r\n"
 						"Sec-WebSocket-Version: 13\r\n"
+						"%s"
 						"\r\n",
-						ws->path, host_hdr, ws_key);
+						ws->path, host_hdr, ws_key, ws->extra_headers);
 	if (rlen <= 0 || (size_t)rlen >= sizeof(req) || !write_all(ws, req, (size_t)rlen)) {
 		reason = "handshake write failed";
 		goto cleanup;

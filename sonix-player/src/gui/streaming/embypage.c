@@ -750,10 +750,18 @@ static bool start_tracks_playback(const emby_track_t *tracks, int count, int sta
 		return false;
 	}
 
+	if (!embycache_ready()) {
+		const char *sd = storage_sd_root();
+		if (sd && sd[0]) {
+			embycache_set_root(sd);
+		}
+	}
+
 	char path[512];
 	const char *first_mime = emby_expected_mime(first->container);
 	if (!embycache_start(first->id, url, first_mime, first->duration, path, sizeof(path))) {
 		const char *why = embycache_last_error();
+		fprintf(stderr, "emby: start_tracks_playback failed for %s: %s\n", first->id, why ? why : "");
 		snprintf(result_error, sizeof(result_error), "%s", why && why[0] ? why : tr("download_failed"));
 		return false;
 	}
@@ -1817,8 +1825,11 @@ bool embypage_open_album(const char *album_id, const char *title) {
 
 static void home_loaded_cb(lv_event_t *e) {
 	(void)e;
-	embycache_set_root(storage_sd_root());
-	qobuzart_set_root(storage_sd_root());
+	const char *sd = storage_sd_root();
+	if (sd && sd[0]) {
+		embycache_set_root(sd);
+		qobuzart_set_root(sd);
+	}
 	rebuild_home();
 }
 
@@ -2054,8 +2065,11 @@ void embypage_init(gui_config_t *cfg) {
 	art_drop_timer = lv_timer_create(art_drop_cb, ART_DROP_DELAY_MS, NULL);
 	lv_timer_pause(art_drop_timer);
 
-	embycache_set_root(storage_sd_root());
-	qobuzart_set_root(storage_sd_root());
+	const char *sd = storage_sd_root();
+	if (sd && sd[0]) {
+		embycache_set_root(sd);
+		qobuzart_set_root(sd);
+	}
 	rebuild_home();
 
 	lv_obj_add_event_cb(emby_screen, home_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);

@@ -22,7 +22,9 @@ typedef struct {
 
 // Allocates a WebSocket handle targeting `base_url` ("http://..." or
 // "https://..."), appending /embywebsocket?api_key=...&deviceId=...
-embyws_t *embyws_create(const char *base_url, const char *token, const char *device_id,
+// `extra_headers` (optional "\r\n"-terminated lines, e.g. X-Emby-Authorization)
+// are included on the HTTP Upgrade handshake.
+embyws_t *embyws_create(const char *base_url, const char *token, const char *device_id, const char *extra_headers,
 						const embyws_callbacks_t *cbs, void *user);
 
 // Connects, completes the HTTP/1.1 WebSocket Upgrade handshake, invokes
@@ -30,9 +32,10 @@ embyws_t *embyws_create(const char *base_url, const char *token, const char *dev
 // Always invokes on_closed before returning.
 void embyws_run(embyws_t *ws);
 
-// Sends a masked UTF-8 text frame. Call from on_open / on_message / on_tick
-// (the same thread running embyws_run()).
+// Sends a masked UTF-8 text frame or RFC 6455 Ping frame. Call from on_open /
+// on_message / on_tick (the same thread running embyws_run()).
 bool embyws_send_text(embyws_t *ws, const char *text, size_t len);
+bool embyws_send_ping(embyws_t *ws);
 
 // Requests immediate shutdown of the WebSocket from any thread. Safe to call
 // multiple times.
