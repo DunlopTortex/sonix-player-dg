@@ -165,9 +165,10 @@ static char *call(const call_t *c, int *status) {
 	http_req_t req = {
 		.method = c->method,
 		.extra_headers = headers,
-		.body = c->body,
+		.body = c->body || strcmp(c->method, "GET") == 0 ? c->body : "",
 		.want_error_body = true,
 		.allow_empty_body = true,
+		.http_1_1 = true,
 	};
 	char *body = NULL;
 	*status = 0;

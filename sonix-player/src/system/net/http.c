@@ -660,7 +660,7 @@ static bool get_once(const url_t *u, const http_req_t *req, char **out, size_t *
 	bool has_accept = extra_headers && strcasestr(extra_headers, "Accept:") != NULL;
 	char request[4096];
 	int n = snprintf(request, sizeof(request),
-					 "%s %s HTTP/1.0\r\n"
+					 "%s %s HTTP/1.%d\r\n"
 					 "Host: %s\r\n"
 					 "User-Agent: " HTTP_USER_AGENT "\r\n"
 					 "%s"
@@ -669,7 +669,7 @@ static bool get_once(const url_t *u, const http_req_t *req, char **out, size_t *
 					 "%s"
 					 "%s"
 					 "\r\n",
-					 method, u->path, host_header, has_accept ? "" : "Accept: */*\r\n", body_headers,
+					 method, u->path, req->http_1_1 ? 1 : 0, host_header, has_accept ? "" : "Accept: */*\r\n", body_headers,
 					 extra_headers ? extra_headers : "");
 	// Compare the length against the buffer, not just against zero: snprintf
 	// truncates but returns what it would have written, so an over-long

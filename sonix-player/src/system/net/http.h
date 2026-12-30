@@ -109,6 +109,8 @@ typedef struct {
 	// never NULL, so the caller always frees the same way.
 	bool allow_empty_body;
 
+	// Sends the request as HTTP/1.1 instead of HTTP/1.0.
+	bool http_1_1;
 } http_req_t;
 
 // Like http_get_ex(), but with the method and body chosen by the caller.
