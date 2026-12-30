@@ -110,7 +110,8 @@ static bool fetch(const char *url, const char *path) {
 		// the outside -- a grey note -- whether the network is down, the server
 		// answered 403, or the certificate failed to verify.
 		const char *why = http_last_error();
-		fprintf(stderr, "art: '%s' not downloaded: %s\n", url, why && why[0] ? why : "no reason reported");
+		fprintf(stderr, "art: '%.*s' not downloaded: %s\n", (int)strcspn(url, "?"), url,
+				why && why[0] ? why : "no reason reported");
 		free(body);
 		return false;
 	}

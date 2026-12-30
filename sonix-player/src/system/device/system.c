@@ -41,6 +41,7 @@
 #include "src/system/streaming/podcastsubs.h"
 #include "src/system/streaming/podcaststate.h"
 #include "src/system/streaming/radio.h"
+#include "src/system/streaming/plexcache.h"
 #include "src/system/streaming/tidalcache.h"
 #include "src/system/library/library.h"
 #include "src/system/core/logging.h"
@@ -864,6 +865,7 @@ static void card_databases_attach(const char *root) {
 	mseb_presets_set_dir(root);
 	qobuzcache_set_root(root);
 	tidalcache_set_root(root);
+	plexcache_set_root(root);
 	podcastcache_set_root(root);
 	podcastsubs_set_root(root);
 	podcaststate_set_root(root);

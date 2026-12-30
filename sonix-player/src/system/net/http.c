@@ -615,6 +615,9 @@ static void host_header_value(const url_t *u, char *out, size_t size) {
 	}
 }
 
+// Length of the path without its query string, for the log.
+static int path_only(const url_t *u) { return (int)strcspn(u->path, "?"); }
+
 // One request/response, no redirect handling. `location` is filled when the
 // status is a redirect.
 static bool get_once(const url_t *u, const http_req_t *req, char **out, size_t *out_len, size_t limit,
@@ -654,18 +657,20 @@ static bool get_once(const url_t *u, const http_req_t *req, char **out, size_t *
 				 body_len);
 	}
 
+	bool has_accept = extra_headers && strcasestr(extra_headers, "Accept:") != NULL;
 	char request[4096];
 	int n = snprintf(request, sizeof(request),
 					 "%s %s HTTP/1.0\r\n"
 					 "Host: %s\r\n"
 					 "User-Agent: " HTTP_USER_AGENT "\r\n"
-					 "Accept: */*\r\n"
+					 "%s"
 					 "Accept-Encoding: identity\r\n"
 					 "Connection: close\r\n"
 					 "%s"
 					 "%s"
 					 "\r\n",
-					 method, u->path, host_header, body_headers, extra_headers ? extra_headers : "");
+					 method, u->path, host_header, has_accept ? "" : "Accept: */*\r\n", body_headers,
+					 extra_headers ? extra_headers : "");
 	// Compare the length against the buffer, not just against zero: snprintf
 	// truncates but returns what it would have written, so an over-long
 	// request would put bytes from past the end of the stack on the wire. It
@@ -702,7 +707,7 @@ static bool get_once(const url_t *u, const http_req_t *req, char **out, size_t *
 	// success is read from the status code, and that code is 204.
 	bool ok_status = status == 200 || (req->allow_empty_body && status >= 200 && status < 300);
 	if (!ok_status && !(want_error_body && status >= 400 && status < 500)) {
-		fprintf(stderr, "http: %s%s -> status %d\n", u->host, u->path, status);
+		fprintf(stderr, "http: %s%.*s -> status %d\n", u->host, path_only(u), u->path, status);
 		// The status goes into last_error as well as the log, so that a server
 		// that answered by saying no is not reported to the caller as silence.
 		if (!last_error[0]) {
@@ -734,7 +739,7 @@ static bool get_once(const url_t *u, const http_req_t *req, char **out, size_t *
 				// Less than promised: the response is broken, not short.
 				// Delivering it anyway means half a JPEG or, worse, an audio
 				// segment with a hole in it, accepted as good and cached.
-				fprintf(stderr, "http: %s%s -> body cut short\n", u->host, u->path);
+				fprintf(stderr, "http: %s%.*s -> body cut short\n", u->host, path_only(u), u->path);
 				conn_close(&conn);
 				free(body.data);
 				return false;
@@ -757,7 +762,7 @@ static bool get_once(const url_t *u, const http_req_t *req, char **out, size_t *
 			}
 			body.used = 0;
 		} else {
-			fprintf(stderr, "http: %s%s -> %d with no body\n", u->host, u->path, status);
+			fprintf(stderr, "http: %s%.*s -> %d with no body\n", u->host, path_only(u), u->path, status);
 			return false;
 		}
 	}

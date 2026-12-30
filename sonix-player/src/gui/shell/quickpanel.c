@@ -44,6 +44,8 @@
 #include "src/system/device/power.h"
 #include "src/system/streaming/qobuzcache.h"
 #include "src/system/streaming/qobuzsync.h"
+#include "src/gui/streaming/plexplay.h"
+#include "src/system/streaming/plexcache.h"
 #include "src/system/streaming/tidalcache.h"
 #include "src/system/streaming/tidalsync.h"
 #include "src/system/streaming/radio.h"
@@ -424,7 +426,8 @@ static void refresh_now_playing_card(void) {
 		// the one a tap fills.
 		fav = qobuzsync_is_favorite(qobuz_id);
 	} else {
-		fav = state.current_file[0] && library_fav_contains(state.current_file);
+		fav = plexcache_owns(state.current_file) ? plexplay_is_favourite(state.current_file)
+												 : state.current_file[0] && library_fav_contains(state.current_file);
 	}
 	lv_image_set_src(np_star_icon, fav ? &icon_star_filled : &icon_star);
 	lv_obj_set_style_image_recolor(np_star_icon, fav ? lv_color_make(246, 211, 45) : lv_color_make(150, 150, 150), 0);
@@ -934,6 +937,13 @@ static void star_cb(lv_event_t *e) {
 	if (tidal_id > 0) {
 		bool want = !tidalsync_is_favorite(tidal_id);
 		tidalsync_favorite_toggle(tidal_id, want, qp_tidal_fav_done, NULL);
+		refresh_now_playing_card();
+		player_refresh_now_playing();
+		return;
+	}
+
+	if (plexcache_owns(state.current_file)) {
+		plexplay_toggle_favourite(state.current_file);
 		refresh_now_playing_card();
 		player_refresh_now_playing();
 		return;

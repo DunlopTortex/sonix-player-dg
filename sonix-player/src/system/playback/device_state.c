@@ -20,6 +20,7 @@
 #include "src/system/streaming/podcaststate.h"
 #include "src/system/streaming/qobuzcache.h"
 #include "src/system/streaming/radio.h"
+#include "src/system/streaming/plexcache.h"
 #include "src/system/streaming/tidalcache.h"
 
 #include <pthread.h>
@@ -144,7 +145,8 @@ static bool remember_enabled(void) { return config_get_int("player", "remember_t
 // position, and a streaming cache file will not exist at the next boot.
 static bool remember_worth_saving(const device_state_t *state) {
 	return !state->live && state->current_file[0] && !qobuzcache_owns(state->current_file) &&
-		   !tidalcache_owns(state->current_file) && !streamdrop_owns(state->current_file);
+		   !tidalcache_owns(state->current_file) && !plexcache_owns(state->current_file) &&
+		   !streamdrop_owns(state->current_file);
 }
 
 void device_state_remember_restored(const char *path, double position) {
@@ -401,7 +403,7 @@ static void queue_persist(void) {
 		// empty themselves) and the next boot would restore a queue of paths
 		// that no longer exist, mixed in with the user's own tracks. Both
 		// services, and files streamed from the phone, for the same reason.
-		if (qobuzcache_owns(path) || tidalcache_owns(path) || streamdrop_owns(path)) {
+		if (qobuzcache_owns(path) || tidalcache_owns(path) || plexcache_owns(path) || streamdrop_owns(path)) {
 			from_stream = true;
 			break;
 		}

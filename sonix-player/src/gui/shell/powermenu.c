@@ -19,6 +19,7 @@
 #include "src/system/device/system.h"
 #include "src/system/streaming/qobuzcache.h"
 #include "src/system/streaming/podcastcache.h"
+#include "src/system/streaming/plexcache.h"
 #include "src/system/streaming/tidalcache.h"
 #include "src/system/remote/dlna.h"
 #include "src/system/remote/streamdrop.h"
@@ -109,6 +110,7 @@ static void do_reboot(void) {
 	radio_store_close();
 	qobuzcache_clear_on_exit();
 	tidalcache_clear_on_exit();
+	plexcache_clear_on_exit();
 	podcastcache_clear_on_exit();
 	dlna_clear_on_exit();
 	streamdrop_clear_on_exit();
