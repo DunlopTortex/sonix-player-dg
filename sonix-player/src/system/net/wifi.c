@@ -1,5 +1,7 @@
 #include "wifi.h"
 
+#include <ifaddrs.h>
+#include <netinet/in.h>
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -1588,4 +1590,33 @@ wifi_opkind_t wifi_last_op_kind(void) {
 	wifi_opkind_t kind = g_opkind;
 	pthread_mutex_unlock(&lock);
 	return kind;
+}
+
+bool wifi_local_address(char *out, size_t out_size) {
+	wifi_status_t status;
+	wifi_get_status(&status);
+	if (status.ip[0]) {
+		snprintf(out, out_size, "%s", status.ip);
+		return true;
+	}
+
+	struct ifaddrs *list = NULL;
+	if (getifaddrs(&list) != 0) {
+		return false;
+	}
+	bool found = false;
+	for (struct ifaddrs *it = list; it && !found; it = it->ifa_next) {
+		if (!it->ifa_addr || it->ifa_addr->sa_family != AF_INET) {
+			continue;
+		}
+		if (!(it->ifa_flags & IFF_UP) || (it->ifa_flags & IFF_LOOPBACK)) {
+			continue;
+		}
+		struct sockaddr_in *in = (struct sockaddr_in *)it->ifa_addr;
+		if (inet_ntop(AF_INET, &in->sin_addr, out, (socklen_t)out_size)) {
+			found = true;
+		}
+	}
+	freeifaddrs(list);
+	return found;
 }

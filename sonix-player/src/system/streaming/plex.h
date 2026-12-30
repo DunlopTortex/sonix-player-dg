@@ -11,6 +11,8 @@
 // Every function that talks to the network blocks: call them from a worker
 // thread, never from the GUI thread.
 
+#define PLEX_PRODUCT "Sonix Player"
+#define PLEX_PLATFORM "Sonix OS"
 #define PLEX_NAME_MAX 128
 #define PLEX_ID_MAX 64
 #define PLEX_URL_MAX 512
@@ -50,6 +52,18 @@ bool plex_login_begin(plex_login_t *out);
 
 // Asks whether the code has been authorised, saving the session on PLEX_LOGIN_OK. Blocks.
 plex_login_state_t plex_login_poll(const plex_login_t *login);
+
+// This player's identifier, the same across sign-ins.
+void plex_client_id(char *out, size_t size);
+
+// The name this player shows in Plex apps.
+const char *plex_device_name(void);
+
+// Whether requests describe this device to plex.tv as a player.
+void plex_announce_player(bool announce);
+
+// Sends a request to plex.tv. Returns the reply body, which the caller frees, or NULL. Blocks.
+char *plex_account_request(const char *method, const char *path);
 
 // Lists the account's servers. Returns the count, or -1 on error. Blocks.
 int plex_servers(plex_server_t *out, int max);

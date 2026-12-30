@@ -13,7 +13,6 @@
 
 #define PLEX_TV_DEFAULT "https://plex.tv"
 #define PLEX_LINK_URL "https://plex.tv/link/?pin=%s"
-#define PLEX_PRODUCT "Sonix Player"
 
 #define HEADERS_MAX (PLEX_TOKEN_MAX + 768)
 #define REQUEST_TIMEOUT_SECS 20
@@ -21,6 +20,7 @@
 #define REPLY_MAX_BYTES (4 * 1024 * 1024)
 
 static bool connected;
+static volatile bool announce_player;
 
 static char plex_tv[PLEX_BASE_URL_MAX];
 
@@ -93,6 +93,15 @@ static void copy_field(const char *field, char *out, size_t size) {
 	pthread_mutex_unlock(&plex_session_lock);
 }
 
+void plex_client_id(char *out, size_t size) { copy_field(plex_session.client_id, out, size); }
+
+const char *plex_device_name(void) {
+	const char *name = sysinfo_device_name();
+	return name[0] ? name : PLEX_PRODUCT;
+}
+
+void plex_announce_player(bool announce) { announce_player = announce; }
+
 void plex_server_id(char *out, size_t size) { copy_field(plex_session.server_id, out, size); }
 
 long plex_library_id(void) {
@@ -133,12 +142,15 @@ static void build_headers(const char *token, int offset, int count, char *out, s
 						"Accept: application/json\r\n"
 						"X-Plex-Product: " PLEX_PRODUCT "\r\n"
 						"X-Plex-Version: %s\r\n"
-						"X-Plex-Platform: Sonix OS\r\n"
+						"X-Plex-Platform: " PLEX_PLATFORM "\r\n"
 						"X-Plex-Device: %s\r\n"
 						"X-Plex-Device-Name: %s\r\n"
 						"X-Plex-Client-Identifier: %s\r\n"
 						"X-Plex-Session-Identifier: %s\r\n",
-						sysinfo_os_version(), sysinfo_device_name(), sysinfo_device_name(), client_id, client_id);
+						sysinfo_os_version(), plex_device_name(), plex_device_name(), client_id, client_id);
+	if (announce_player && used > 0 && (size_t)used < size) {
+		used += snprintf(out + used, size - (size_t)used, "X-Plex-Provides: client,player,pubsub-player\r\n");
+	}
 	if (token && token[0] && used > 0 && (size_t)used < size) {
 		used += snprintf(out + used, size - (size_t)used, "X-Plex-Token: %s\r\n", token);
 	}
@@ -181,23 +193,38 @@ static char *call(const call_t *c, int *status) {
 
 static bool is_success(int status) { return status >= 200 && status < 300; }
 
-// Calls plex.tv and parses the reply. On success the caller frees `text` and `doc`.
-static bool account_call(const char *method, const char *path, const char *body, char **text, json_doc_t *doc, int *status) {
-	char url[PLEX_BASE_URL_MAX + 128];
+// Calls plex.tv. Returns the body of a successful reply, which the caller frees, or NULL.
+static char *account_text(const char *method, const char *path, const char *body, int *status) {
+	char url[PLEX_BASE_URL_MAX + 384];
 	char token[PLEX_TOKEN_MAX];
 	snprintf(url, sizeof(url), "%s%s", plex_tv, path);
 	copy_field(plex_session.token, token, sizeof(token));
 
 	call_t c = {.method = method, .url = url, .token = token, .body = body, .timeout_secs = REQUEST_TIMEOUT_SECS};
-	*text = call(&c, status);
-	if (!*text) {
+	char *text = call(&c, status);
+	if (!text) {
 		const char *why = http_last_error();
 		plex_set_error(why && why[0] ? why : tr("plex_cannot_reach"));
-		return false;
+		return NULL;
 	}
 	if (!is_success(*status)) {
 		set_status_error(*status);
-		free(*text);
+		free(text);
+		return NULL;
+	}
+	return text;
+}
+
+char *plex_account_request(const char *method, const char *path) {
+	int status = 0;
+	plex_set_error("");
+	return account_text(method, path, NULL, &status);
+}
+
+// Calls plex.tv and parses the reply. On success the caller frees `text` and `doc`.
+static bool account_call(const char *method, const char *path, const char *body, char **text, json_doc_t *doc, int *status) {
+	*text = account_text(method, path, body, status);
+	if (!*text) {
 		return false;
 	}
 	if (!json_parse(*text, doc)) {

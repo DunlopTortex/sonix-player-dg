@@ -26,9 +26,11 @@
 #include "src/system/streaming/plex.h"
 #include "src/system/streaming/plexcache.h"
 #include "src/system/streaming/plexlibrary.h"
+#include "src/system/streaming/plexremote.h"
 
 #define LIBRARIES_MAX 16
 #define CORNER_BUTTON_PX 56
+#define REMOTE_STATUS_MS 1000
 
 lv_obj_t *plex_screen;
 
@@ -53,6 +55,8 @@ typedef struct {
 
 static lv_obj_t *settings_screen;
 static lv_obj_t *settings_container;
+static lv_obj_t *remote_switch;
+static lv_obj_t *remote_label;
 static choices_t *choices;
 static unsigned choices_serial;
 
@@ -63,6 +67,7 @@ static void do_logout(void *user) {
 	plexplay_reset();
 	plexcache_clear();
 	plex_logout();
+	plexremote_sync();
 	rebuild_home();
 	switch_screen_return_to(plex_screen);
 	toast_success("signed_out");
@@ -115,7 +120,44 @@ static lv_obj_t *add_note(lv_obj_t *parent, const char *text) {
 	return note;
 }
 
+static void show_remote_status(lv_timer_t *timer) {
+	(void)timer;
+	if (!remote_label || lv_screen_active() != settings_screen) {
+		return;
+	}
+	char text[256];
+	plexremote_status(text, sizeof(text));
+	const char *shown = text[0] ? text : tr("plex_remote_note");
+	if (strcmp(lv_label_get_text(remote_label), shown) != 0) {
+		lv_label_set_text(remote_label, shown);
+	}
+}
+
+static void remote_cb(lv_event_t *e) {
+	(void)e;
+	plexremote_set_enabled(lv_obj_has_state(remote_switch, LV_STATE_CHECKED));
+	show_remote_status(NULL);
+}
+
+static void add_remote_row(void) {
+	settingsrow_toggle(settings_container, "plex_remote", &remote_switch, remote_cb);
+	if (plexremote_enabled()) {
+		lv_obj_add_state(remote_switch, LV_STATE_CHECKED);
+	}
+	remote_label = lv_label_create(settings_container);
+	lv_label_set_long_mode(remote_label, LV_LABEL_LONG_WRAP);
+	lv_obj_set_width(remote_label, lv_pct(100));
+	lv_obj_add_style(remote_label, &theme_style_text_dim, 0);
+	lv_obj_set_style_text_font(remote_label, &font_ui_18, 0);
+	lv_obj_set_style_pad_hor(remote_label, 8, 0);
+	char text[256];
+	plexremote_status(text, sizeof(text));
+	lv_label_set_text(remote_label, text[0] ? text : tr("plex_remote_note"));
+}
+
 static void rebuild_settings(void) {
+	remote_switch = NULL;
+	remote_label = NULL;
 	lv_obj_clean(settings_container);
 	lv_obj_set_user_data(settings_container, NULL);
 	if (choices) {
@@ -141,6 +183,7 @@ static void rebuild_settings(void) {
 			add_note(settings_container, choices->error);
 		}
 	}
+	add_remote_row();
 	settingsrow_action(settings_container, "leave", logout_cb, NULL);
 }
 
@@ -261,6 +304,7 @@ static void rebuild_home(void) {
 }
 
 static void signed_in(void) {
+	plexremote_sync();
 	rebuild_home();
 	toast_success("signed_in");
 }
@@ -299,6 +343,7 @@ void plexpage_init(gui_config_t *cfg) {
 	settings_screen = lv_obj_create(NULL);
 	settings_container = settingsrow_page(settings_screen, cfg, "plex_settings");
 	theme_register_refresh(rebuild_settings);
+	lv_timer_create(show_remote_status, REMOTE_STATUS_MS, NULL);
 	switcher_attach_back_gesture(settings_screen);
 
 	plexlist_init(cfg);

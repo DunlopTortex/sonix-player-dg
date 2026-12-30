@@ -27,6 +27,7 @@
 #include "src/system/remote/sonixlink.h"
 #include "src/system/streaming/embycache.h"
 #include "src/system/streaming/embyremote.h"
+#include "src/system/streaming/plexremote.h"
 #include "src/system/streaming/qobuzcache.h"
 #include "src/system/streaming/podcastcache.h"
 #include "src/system/streaming/podcastdl.h"
@@ -647,7 +648,7 @@ static bool wifi_in_use(void) {
 		   qobuzcache_network_wanted() || tidalcache_downloading_id() > 0 || tidalcache_network_wanted() ||
 		   plexcache_downloading_id() > 0 || plexcache_network_wanted() ||
 		   podcastcache_downloading_id() > 0 || podcastcache_network_wanted() || podcastdl_busy() ||
-		   embycache_downloading(NULL, 0) || embycache_network_wanted() || embyremote_active() ||
+		   embycache_downloading(NULL, 0) || embycache_network_wanted() || embyremote_active() || plexremote_active() ||
 		   lastfm_network_wanted() || listenbrainz_network_wanted() || ota_busy();
 }
 

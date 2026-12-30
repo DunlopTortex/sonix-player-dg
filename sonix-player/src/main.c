@@ -44,6 +44,7 @@
 #include "src/system/streaming/emby.h"
 #include "src/system/streaming/embycache.h"
 #include "src/system/streaming/embyremote.h"
+#include "src/system/streaming/plexremote.h"
 #include "src/system/streaming/qobuz.h"
 #include "src/system/streaming/tidal.h"
 #include "src/system/remote/dlna.h"
@@ -2230,6 +2231,7 @@ int main(int argc, char **argv) {
 	// switch is on, which the same config read decides.
 	sonixlink_init();
 	embyremote_init();
+	plexremote_init();
 
 	// The sleep timers, as they were left. Before the interface: the music,
 	// audiobook and podcast pages read their switch and their wheels while

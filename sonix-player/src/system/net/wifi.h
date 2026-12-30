@@ -149,4 +149,8 @@ wifi_opkind_t wifi_last_op_kind(void);
 // own switch out for the second or two the script takes.
 bool wifi_busy(void);
 
+// Writes this device's IPv4 address: the Wi-Fi one, or the first other active
+// interface's. False when there is none.
+bool wifi_local_address(char *out, size_t out_size);
+
 #endif /* WIFI_H */
