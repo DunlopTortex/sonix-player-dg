@@ -210,10 +210,13 @@ make -j"$JOBS"
 $CROSS-strip -o "$OUT/usr/bin/ntfs-3g" src/ntfs-3g
 
 # ---------------------------------------------------------------------------
-# thttpd: the default config.h, large files and mmap, as the stock one
+# thttpd: large files and mmap as the stock one, the default config.h with four
+# hours for a CGI program instead of 30 seconds: an upload is one
 # ---------------------------------------------------------------------------
 step "thttpd 2.29"
 fresh thttpd
+sed -i 's/^#define CGI_TIMELIMIT 30$/#define CGI_TIMELIMIT (4 * 60 * 60)/' config.h
+grep -q '^#define CGI_TIMELIMIT (4 \* 60 \* 60)$' config.h
 ac_cv_func_mmap_fixed_mapped=yes CC="$CC" LIBS="$LIBCOMPAT" LDFLAGS="$EXE_LDFLAGS" ./configure "${AUTOTOOLS[@]}"
 make thttpd CCOPT="-Os -D_LARGEFILE_SOURCE -D_LARGEFILE64_SOURCE -D_FILE_OFFSET_BITS=64 -include $HERE/sigset.h"
 $CROSS-strip -o "$OUT/usr/bin/thttpd" thttpd
