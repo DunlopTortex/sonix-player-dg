@@ -13,6 +13,7 @@
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/theme.h"
 #include "src/gui/shell/toast.h"
+#include "src/gui/streaming/plexcontroller.h"
 #include "src/gui/streaming/plexlist.h"
 #include "src/gui/streaming/plexlogin.h"
 #include "src/gui/streaming/plexplay.h"
@@ -350,6 +351,7 @@ void plexpage_init(gui_config_t *cfg) {
 	plexsearch_init(cfg);
 	plexlogin_init(cfg, signed_in);
 	plexplay_init();
+	plexcontroller_init();
 
 	plexcache_set_root(storage_sd_root());
 	qobuzart_set_root(storage_sd_root());

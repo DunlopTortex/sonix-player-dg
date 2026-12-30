@@ -19,6 +19,7 @@
 #include "src/system/core/utils.h"
 #include "src/system/device/sysinfo.h"
 #include "src/system/streaming/plex.h"
+#include "src/system/streaming/plextimeline.h"
 
 #define CLIENTS_MAX 8
 #define REQUEST_MAX 8192
@@ -26,6 +27,7 @@
 #define READ_TIMEOUT_MS 10000
 #define SEND_TIMEOUT_SECS 3
 #define LONG_POLL_MS 8000
+#define HOLD_CHECK_MS 200
 
 #define XML_HEADER "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
 
@@ -35,7 +37,8 @@ typedef struct {
 	char request[REQUEST_MAX];
 	size_t used;
 	int64_t deadline_ms;
-	bool holding; // the request is complete and answered at deadline_ms
+	bool holding; // the request is complete, answered on a change or at deadline_ms
+	unsigned held_revision;
 } client_t;
 
 static client_t clients[CLIENTS_MAX];
@@ -44,6 +47,8 @@ static bool running;
 static int listener = -1;
 static int stop_pipe[2] = {-1, -1};
 static char last_logged[128];
+static unsigned sent_revision; // of the last timeline sent
+static plexcontrol_handler_t handler;
 
 static int64_t now_ms(void) {
 	struct timespec now;
@@ -55,13 +60,29 @@ static int64_t now_ms(void) {
 // requests
 // ---------------------------------------------------------------------------
 
-// Copies the value of query parameter `name`. False when it is absent.
+static int hex_digit(char c) { return isdigit((unsigned char)c) ? c - '0' : tolower((unsigned char)c) - 'a' + 10; }
+
+// Copies `length` characters of `text`, undoing URL encoding.
+static void url_decode(const char *text, size_t length, char *out, size_t size) {
+	size_t used = 0;
+	for (size_t i = 0; i < length && used + 1 < size; i++) {
+		char c = text[i] == '+' ? ' ' : text[i];
+		if (c == '%' && i + 2 < length && isxdigit((unsigned char)text[i + 1]) && isxdigit((unsigned char)text[i + 2])) {
+			c = (char)(hex_digit(text[i + 1]) * 16 + hex_digit(text[i + 2]));
+			i += 2;
+		}
+		out[used++] = c;
+	}
+	out[used] = '\0';
+}
+
+// Copies the decoded value of query parameter `name`. False when it is absent.
 static bool query_value(const char *query, const char *name, char *out, size_t size) {
 	size_t name_len = strlen(name);
 	while (query && *query) {
 		size_t length = strcspn(query, "&");
 		if (length > name_len && strncmp(query, name, name_len) == 0 && query[name_len] == '=') {
-			snprintf(out, size, "%.*s", (int)(length - name_len - 1), query + name_len + 1);
+			url_decode(query + name_len + 1, length - name_len - 1, out, size);
 			return true;
 		}
 		query += length;
@@ -181,11 +202,99 @@ static void send_timeline(client_t *c, const char *query) {
 	char command[16] = "0";
 	char body[REPLY_MAX];
 	query_value(query, "commandID", command, sizeof(command));
-	snprintf(body, sizeof(body),
-			 XML_HEADER "<MediaContainer commandID=\"%ld\" location=\"navigation\"><Timeline type=\"music\" itemType=\"music\" state=\"stopped\"/>"
-						"<Timeline type=\"video\" state=\"stopped\"/><Timeline type=\"photo\" state=\"stopped\"/></MediaContainer>",
-			 strtol(command, NULL, 10));
+	sent_revision = plextimeline_revision();
+	plextimeline_xml(strtol(command, NULL, 10), body, sizeof(body));
 	send_reply(c, "200 OK", body);
+}
+
+// ---------------------------------------------------------------------------
+// commands
+// ---------------------------------------------------------------------------
+
+static long query_long(const char *query, const char *name, long fallback) {
+	char text[24];
+	char *end = NULL;
+	if (!query_value(query, name, text, sizeof(text))) {
+		return fallback;
+	}
+	long value = strtol(text, &end, 10);
+	return end != text ? value : fallback;
+}
+
+// Copies a text parameter. Plexamp sends "undefined" for one it leaves out.
+static void query_text(const char *query, const char *name, char *out, size_t size) {
+	if (!query_value(query, name, out, size) || strcmp(out, "undefined") == 0) {
+		out[0] = '\0';
+	}
+}
+
+// Reads the command `path` names. False when it is not one of this player's.
+static bool parse_command(const char *path, const char *query, plexcontrol_command_t *out) {
+	static const struct {
+		const char *name;
+		plexcontrol_action_t action;
+	} ACTIONS[] = {
+		{"playMedia", PLEXCONTROL_PLAY_MEDIA},
+		{"createPlayQueue", PLEXCONTROL_PLAY_MEDIA},
+		{"refreshPlayQueue", PLEXCONTROL_REFRESH_QUEUE},
+		{"play", PLEXCONTROL_PLAY},
+		{"pause", PLEXCONTROL_PAUSE},
+		{"playPause", PLEXCONTROL_PLAY_PAUSE},
+		{"stop", PLEXCONTROL_STOP},
+		{"skipNext", PLEXCONTROL_NEXT},
+		{"skipPrevious", PLEXCONTROL_PREVIOUS},
+		{"skipTo", PLEXCONTROL_SKIP_TO},
+		{"seekTo", PLEXCONTROL_SEEK},
+		{"stepForward", PLEXCONTROL_STEP_FORWARD},
+		{"stepBack", PLEXCONTROL_STEP_BACK},
+		{"setParameters", PLEXCONTROL_SET_PARAMETERS},
+	};
+	static const char PREFIX[] = "/player/playback/";
+	if (strncmp(path, PREFIX, sizeof(PREFIX) - 1) != 0) {
+		return false;
+	}
+	size_t found = 0;
+	size_t count = sizeof(ACTIONS) / sizeof(ACTIONS[0]);
+	while (found < count && strcmp(path + sizeof(PREFIX) - 1, ACTIONS[found].name) != 0) {
+		found++;
+	}
+	if (found == count) {
+		return false;
+	}
+
+	char container[128];
+	memset(out, 0, sizeof(*out));
+	out->action = ACTIONS[found].action;
+	query_text(query, "machineIdentifier", out->server_id, sizeof(out->server_id));
+	query_text(query, "uri", out->uri, sizeof(out->uri));
+	query_text(query, "key", out->key, sizeof(out->key));
+	query_text(query, "containerKey", container, sizeof(container));
+	out->queue_id = query_long(query, "playQueueID", 0);
+	sscanf(container, "/playQueues/%ld", &out->queue_id);
+	out->queue_item_id = query_long(query, "playQueueItemID", 0);
+	out->offset_ms = query_long(query, "offset", 0);
+	out->paused = query_long(query, "paused", 0) == 1;
+	out->volume = (int)query_long(query, "volume", -1);
+	out->repeat = (int)query_long(query, "repeat", -1);
+	out->shuffle = (int)query_long(query, "shuffle", -1);
+	return true;
+}
+
+// True when the request names another player as its target.
+static bool is_for_other_player(const char *headers) {
+	static const char NAME[] = "X-Plex-Target-Client-Identifier:";
+	char id[PLEX_ID_MAX];
+	plex_client_id(id, sizeof(id));
+	for (const char *line = headers; line && *line;) {
+		if (strncasecmp(line, NAME, sizeof(NAME) - 1) == 0) {
+			const char *value = line + sizeof(NAME) - 1;
+			value += strspn(value, " ");
+			return strcspn(value, "\r\n") != strlen(id) || strncmp(value, id, strlen(id)) != 0;
+		}
+		line = strchr(line, '\n');
+		line += line != NULL;
+	}
+	return false;
 }
 
 // Splits the request line in place. False when it is malformed.
@@ -218,20 +327,30 @@ static void answer(client_t *c) {
 	}
 	log_request(c, path, query, headers);
 
+	plexcontrol_command_t command;
 	if (strncmp(c->request, "GET ", 4) != 0) {
 		send_status(c, 405, "Method Not Allowed");
 	} else if (strcmp(path, "/resources") == 0) {
 		send_identity(c);
 	} else if (strcmp(path, "/player/timeline/poll") == 0) {
 		char wait[4] = "";
-		if (!c->holding && query_value(query, "wait", wait, sizeof(wait)) && strcmp(wait, "1") == 0) {
+		if (!c->holding && sent_revision == plextimeline_revision() && query_value(query, "wait", wait, sizeof(wait)) && strcmp(wait, "1") == 0) {
 			c->holding = true;
+			c->held_revision = sent_revision;
 			c->deadline_ms = now_ms() + LONG_POLL_MS;
 			return;
 		}
 		send_timeline(c, query);
 	} else if (strcmp(path, "/player/timeline/subscribe") == 0 || strcmp(path, "/player/timeline/unsubscribe") == 0) {
 		send_status(c, 200, "OK");
+	} else if (parse_command(path, query, &command)) {
+		if (is_for_other_player(headers)) {
+			send_status(c, 404, "Not Found");
+		} else if (handler && handler(&command)) {
+			send_status(c, 200, "OK");
+		} else {
+			send_status(c, 500, "Internal Server Error");
+		}
 	} else if (strncmp(path, "/player/", 8) == 0) {
 		send_status(c, 501, "Not Implemented");
 	} else {
@@ -296,7 +415,8 @@ static void expire_clients(void) {
 	int64_t now = now_ms();
 	for (int i = 0; i < CLIENTS_MAX; i++) {
 		client_t *c = &clients[i];
-		if (c->fd < 0 || now < c->deadline_ms) {
+		bool changed = c->holding && c->held_revision != plextimeline_revision();
+		if (c->fd < 0 || (now < c->deadline_ms && !changed)) {
 			continue;
 		}
 		if (c->holding) {
@@ -307,13 +427,16 @@ static void expire_clients(void) {
 	}
 }
 
-// Milliseconds until the next deadline, or -1 when no client is connected.
+// Milliseconds until clients need attention, or -1 when none is connected.
 static int next_deadline(void) {
 	int64_t now = now_ms();
 	int64_t soonest = -1;
 	for (int i = 0; i < CLIENTS_MAX; i++) {
 		if (clients[i].fd >= 0) {
 			int64_t left = clients[i].deadline_ms > now ? clients[i].deadline_ms - now : 0;
+			if (clients[i].holding && left > HOLD_CHECK_MS) {
+				left = HOLD_CHECK_MS;
+			}
 			soonest = soonest < 0 || left < soonest ? left : soonest;
 		}
 	}
@@ -374,6 +497,8 @@ static void close_sockets(void) {
 	close(stop_pipe[1]);
 	listener = stop_pipe[0] = stop_pipe[1] = -1;
 }
+
+void plexcontrol_set_handler(plexcontrol_handler_t new_handler) { handler = new_handler; }
 
 bool plexcontrol_start(void) {
 	if (running) {

@@ -18,6 +18,7 @@
 #include "src/system/playback/playlist.h"
 #include "src/system/streaming/plexcache.h"
 #include "src/system/streaming/plexreport.h"
+#include "src/system/streaming/radio.h"
 #include "src/system/streaming/streamturn.h"
 
 #define PREFETCH_AHEAD 2
@@ -364,48 +365,145 @@ static void replace_queue(queued_t *items, int count) {
 	pthread_mutex_unlock(&lock);
 }
 
-void plexplay_start(const plex_item_t *items, int count, int index) {
-	if (index < 0 || index >= count || !items[index].playable) {
-		gui_notify_popup("plex_format_unsupported");
-		return;
-	}
-	if (!plexcache_ready()) {
-		gui_notify_popup("download_no_card");
-		return;
-	}
-	queued_t *tracks = calloc((size_t)count, sizeof(*tracks));
-	char (*paths)[TRACK_PATH_MAX] = malloc((size_t)count * sizeof(*paths));
-	const char **pointers = malloc((size_t)count * sizeof(*pointers));
-	if (!tracks || !paths || !pointers) {
-		free(tracks);
-		free(paths);
-		free(pointers);
-		gui_notify_popup("out_of_memory");
-		return;
-	}
+typedef struct {
+	queued_t *tracks;
+	char (*paths)[TRACK_PATH_MAX];
+	const char **pointers;
+	int count;
+	int start;
+} playable_t;
 
-	int total = 0;
-	int start = 0;
+// Collects the playable tracks among `items`. The caller frees `paths` and `pointers`. False when out of memory.
+static bool collect_playable(const plex_item_t *items, int count, int index, playable_t *out) {
+	memset(out, 0, sizeof(*out));
+	out->tracks = calloc((size_t)count, sizeof(*out->tracks));
+	out->paths = malloc((size_t)count * sizeof(*out->paths));
+	out->pointers = malloc((size_t)count * sizeof(*out->pointers));
+	if (!out->tracks || !out->paths || !out->pointers) {
+		free(out->tracks);
+		free(out->paths);
+		free(out->pointers);
+		return false;
+	}
 	for (int i = 0; i < count; i++) {
 		if (!items[i].playable) {
 			continue;
 		}
 		if (i == index) {
-			start = total;
+			out->start = out->count;
 		}
-		tracks[total].item = items[i];
-		plexcache_path(&items[i], paths[total], sizeof(paths[0]));
-		pointers[total] = paths[total];
-		total++;
+		out->tracks[out->count].item = items[i];
+		plexcache_path(&items[i], out->paths[out->count], sizeof(out->paths[0]));
+		out->pointers[out->count] = out->paths[out->count];
+		out->count++;
+	}
+	return true;
+}
+
+bool plexplay_load(const plex_item_t *items, int count, int index) {
+	if (index < 0 || index >= count || !items[index].playable) {
+		gui_notify_popup("plex_format_unsupported");
+		return false;
+	}
+	if (!plexcache_ready()) {
+		gui_notify_popup("download_no_card");
+		return false;
+	}
+	playable_t playable;
+	if (!collect_playable(items, count, index, &playable)) {
+		gui_notify_popup("out_of_memory");
+		return false;
 	}
 	plexcache_write_tags(&items[index]);
-	replace_queue(tracks, total);
-	device_state_play_list(pointers, total, start);
-	free(paths);
-	free(pointers);
-
+	replace_queue(playable.tracks, playable.count);
+	device_state_play_list(playable.pointers, playable.count, playable.start);
+	free(playable.paths);
+	free(playable.pointers);
 	player_refresh_now_playing();
-	switch_screen(player_screen);
+	return true;
+}
+
+void plexplay_start(const plex_item_t *items, int count, int index) {
+	if (plexplay_load(items, count, index)) {
+		switch_screen(player_screen);
+	}
+}
+
+// Takes every track but the current one out of the player's queue.
+static bool keep_current_only(void) {
+	int count = playlist_count();
+	int current = playlist_current_index();
+	if (count <= 1) {
+		return count == 1;
+	}
+	int *others = malloc((size_t)count * sizeof(*others));
+	if (!others) {
+		return false;
+	}
+	int total = 0;
+	for (int i = 0; i < count; i++) {
+		if (i != current) {
+			others[total++] = i;
+		}
+	}
+	bool removed = playlist_remove(others, total);
+	free(others);
+	return removed;
+}
+
+bool plexplay_update(const plex_item_t *items, int count, int index) {
+	playable_t playable;
+	if (index < 0 || index >= count || items[index].id != plexplay_current(NULL) || !collect_playable(items, count, index, &playable)) {
+		return false;
+	}
+	bool kept = keep_current_only();
+	for (int i = 0; kept && i < playable.count; i++) {
+		if (i != playable.start) {
+			playlist_insert_at(playable.pointers[i], i);
+		}
+	}
+	free(playable.paths);
+	free(playable.pointers);
+	if (!kept) {
+		free(playable.tracks);
+		return false;
+	}
+	replace_queue(playable.tracks, playable.count);
+	device_state_queue_changed();
+	return true;
+}
+
+long plexplay_current(bool *is_waiting) {
+	char path[TRACK_PATH_MAX];
+	char loaded[TRACK_PATH_MAX];
+	audio_get_current_file(loaded, sizeof(loaded));
+	bool ours = !radio_is_active() && !playlist_is_library_backed() && current_queue_path(path, sizeof(path)) && plexcache_owns(path);
+	ours = ours && (waiting || !loaded[0] || strcmp(loaded, path) == 0);
+	if (is_waiting) {
+		*is_waiting = ours && waiting;
+	}
+	return ours ? plexcache_track_id(path) : 0;
+}
+
+unsigned plexplay_queue_serial(void) { return queue_serial; }
+
+bool plexplay_jump(long track_id) {
+	int count = playlist_count();
+	for (int i = 0; plexplay_current(NULL) != 0 && i < count; i++) {
+		char path[TRACK_PATH_MAX];
+		if (playlist_path_at(i, path, sizeof(path)) && plexcache_track_id(path) == track_id) {
+			device_state_play_queue_index(i);
+			player_refresh_now_playing();
+			return true;
+		}
+	}
+	return false;
+}
+
+void plexplay_stop(void) {
+	waiting = false;
+	device_state_stop();
+	player_refresh_now_playing();
 }
 
 void plexplay_reset(void) {

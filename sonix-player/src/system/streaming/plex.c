@@ -104,6 +104,29 @@ void plex_announce_player(bool announce) { announce_player = announce; }
 
 void plex_server_id(char *out, size_t size) { copy_field(plex_session.server_id, out, size); }
 
+void plex_server_address(char *protocol, size_t protocol_size, char *address, size_t address_size, int *port) {
+	char url[PLEX_BASE_URL_MAX];
+	copy_field(plex_session.base_url, url, sizeof(url));
+	protocol[0] = '\0';
+	address[0] = '\0';
+	*port = 0;
+	char *host = strstr(url, "://");
+	if (!host) {
+		return;
+	}
+	*host = '\0';
+	host += 3;
+	host[strcspn(host, "/")] = '\0';
+	char *colon = strrchr(host, ':');
+	*port = strcmp(url, "https") == 0 ? 443 : 80;
+	if (colon) {
+		*colon = '\0';
+		*port = atoi(colon + 1);
+	}
+	snprintf(protocol, protocol_size, "%s", url);
+	snprintf(address, address_size, "%s", host);
+}
+
 long plex_library_id(void) {
 	char id[sizeof(plex_session.library_id)];
 	copy_field(plex_session.library_id, id, sizeof(id));
@@ -506,7 +529,7 @@ static char *server_call(const char *method, const char *path, int offset, int c
 		if (!connect_server()) {
 			return NULL;
 		}
-		char url[PLEX_BASE_URL_MAX + 1024];
+		char url[PLEX_BASE_URL_MAX + 1536];
 		char token[PLEX_TOKEN_MAX];
 		pthread_mutex_lock(&plex_session_lock);
 		int length = snprintf(url, sizeof(url), "%s%s", plex_session.base_url, path);
@@ -537,9 +560,10 @@ static char *server_call(const char *method, const char *path, int offset, int c
 	return NULL;
 }
 
-bool plex_get(const char *path, int offset, int count, plex_reply_t *out) {
+// Calls the server and parses the reply.
+static bool parsed_call(const char *method, const char *path, int offset, int count, plex_reply_t *out) {
 	memset(out, 0, sizeof(*out));
-	out->text = server_call("GET", path, offset, count);
+	out->text = server_call(method, path, offset, count);
 	if (!out->text) {
 		return false;
 	}
@@ -552,6 +576,10 @@ bool plex_get(const char *path, int offset, int count, plex_reply_t *out) {
 	out->container = json_get(&out->doc, json_root(&out->doc), "MediaContainer");
 	return true;
 }
+
+bool plex_get(const char *path, int offset, int count, plex_reply_t *out) { return parsed_call("GET", path, offset, count, out); }
+
+bool plex_request(const char *method, const char *path, plex_reply_t *out) { return parsed_call(method, path, 0, 0, out); }
 
 void plex_reply_free(plex_reply_t *reply) {
 	if (reply->text) {

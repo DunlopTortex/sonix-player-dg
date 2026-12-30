@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "src/system/core/json.h"
+
 // Browsing the music library of the connected Plex server.
 //
 // Every function blocks and returns the number of items written, or -1 on
@@ -39,6 +41,9 @@ typedef struct {
 } plex_item_t;
 
 #define PLEX_LETTERS_MAX 64
+
+// Reads one entry of a reply's "Metadata" list.
+void plex_parse_item(const json_doc_t *doc, int obj, plex_item_t *item);
 
 int plex_libraries(plex_item_t *out, int max);
 

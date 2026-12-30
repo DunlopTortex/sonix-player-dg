@@ -77,6 +77,9 @@ void plex_select_library(long id, const char *name);
 void plex_server_id(char *out, size_t size);
 long plex_library_id(void);
 
+// The parts of the connected server's address. Empty and 0 when none is known.
+void plex_server_address(char *protocol, size_t protocol_size, char *address, size_t address_size, int *port);
+
 // GETs `path` from the server, connecting first when needed, and parses the reply.
 // On success the caller frees both `text` and `doc` with plex_reply_free(). Blocks.
 typedef struct {
@@ -86,6 +89,7 @@ typedef struct {
 } plex_reply_t;
 
 bool plex_get(const char *path, int offset, int count, plex_reply_t *out);
+bool plex_request(const char *method, const char *path, plex_reply_t *out);
 void plex_reply_free(plex_reply_t *reply);
 
 // Sends a request whose reply body is ignored. Blocks.

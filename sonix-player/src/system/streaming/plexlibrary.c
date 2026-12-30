@@ -88,7 +88,7 @@ static void parse_track(const json_doc_t *doc, int obj, plex_item_t *item) {
 	item->playable = item->id > 0 && item->part_key[0] == '/' && can_decode(item->extension);
 }
 
-static void parse_item(const json_doc_t *doc, int obj, plex_item_t *item) {
+void plex_parse_item(const json_doc_t *doc, int obj, plex_item_t *item) {
 	memset(item, 0, sizeof(*item));
 
 	char text[24];
@@ -126,7 +126,7 @@ static int fetch_items(const char *path, int offset, plex_item_t *out, int max) 
 	int skip = length > max ? offset : 0;
 	int count = 0;
 	for (int i = skip; i < length && count < max; i++) {
-		parse_item(&reply.doc, json_at(&reply.doc, list, i), &out[count++]);
+		plex_parse_item(&reply.doc, json_at(&reply.doc, list, i), &out[count++]);
 	}
 	plex_reply_free(&reply);
 	return count;
